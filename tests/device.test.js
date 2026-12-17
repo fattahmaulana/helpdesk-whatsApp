@@ -52,7 +52,7 @@ test('/trouble <kode perangkat> <masalah>: unit dan perangkat terbaca, pelapor b
   await t.say(STAFF, 'Ani');
   assert.match(t.gw.last(STAFF), /Perangkat: Komputer Farmasi 1/);
   const row = t.db.prepare('SELECT unit, device, category, description FROM tickets').get();
-  assert.deepEqual({ ...row }, { unit: 'Farmasi', device: 'PC-FARMASI-01', category: 'SIMRS / Aplikasi', description: 'tidak bisa login simrs' });
+  assert.deepEqual({ ...row }, { unit: 'Farmasi', device: 'PC-FARMASI-01', category: 'Simedic: Login / Akun / Hak akses', description: 'tidak bisa login simrs' });
   assert.match(t.gw.last(TECH), /PC-FARMASI-01/);
   assert.equal(t.bot.users.get(STAFF).unit, 'Farmasi');
 });

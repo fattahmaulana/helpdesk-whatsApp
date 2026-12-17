@@ -97,7 +97,7 @@ test('kategori terdeteksi dari kata kunci, tanpa kecocokan jadi Lainnya', async 
   await register(t, STAFF, 'Ani 4');
   const cases = [
     ['wifi poli putus terus', 'Jaringan / Internet / WiFi'],
-    ['tidak bisa login simrs', 'SIMRS / Aplikasi'],
+    ['tidak bisa login simrs', 'Simedic: Login / Akun / Hak akses'],
     ['kabel lan lepas', 'Jaringan / Internet / WiFi'],
     ['mouse rusak', 'Komputer / Laptop'],
     ['lampu ruangan mati', 'Lainnya'],
@@ -105,7 +105,7 @@ test('kategori terdeteksi dari kata kunci, tanpa kecocokan jadi Lainnya', async 
   ];
   for (const [text, want] of cases) {
     await t.say(STAFF, `/trouble ${text}`);
-    assert.match(t.gw.last(STAFF), new RegExp(`Kategori: ${want.replace(/[/]/g, '\\/')}`), text);
+    assert.ok(t.gw.last(STAFF).includes(`Kategori: ${want}`), `${text} -> ${t.gw.last(STAFF).match(/Kategori: (.*)/)?.[1]}, seharusnya ${want}`);
   }
 });
 

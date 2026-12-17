@@ -17,6 +17,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
   const units = config.units;
   const categories = config.categories;
   const devices = config.devices || [];
+  const categoryOf = (name) => categories.find((c) => c.name === name);
+  const needsApproval = (name) => !!categoryOf(name)?.requiresApproval;
   const startedAt = clock();
 
   users.ensureAdmins(config.adminPhones);
@@ -78,7 +80,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       `*${t.code}*`,
       `Status: ${STATUS_LABEL[t.status]}`,
       `Prioritas: ${t.priority}`,
-      `Kategori: ${t.category}`,
+      `Kategori: ${t.category}${needsApproval(t.category) ? ' (perlu persetujuan atasan unit)' : ''}`,
       `Unit: ${t.unit}`,
       ...(t.device ? [`Perangkat: ${t.device}`] : []),
       `Pelapor: ${t.reporter_name || '-'} (${t.reporter_phone})`,
@@ -146,10 +148,10 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       one: (t) =>
         `*Tiket baru ${t.code}* [${t.priority}]\n${t.category} | ${t.unit}${t.device ? ` | ${t.device}` : ''}\nPelapor: ${t.reporter_name || '-'} (${t.reporter_phone})\n${t.description}${
           t.attachment ? '\n(ada foto, ketik /foto ' + shortNo(t.code) + ')' : ''
-        }\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
+        }${needsApproval(t.category) ? '\n(Koreksi data: perlu persetujuan atasan unit sebelum dikerjakan)' : ''}\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
       many: (list) =>
         `*${list.length} tiket baru*\n${list
-          .map((t) => `*#${shortNo(t.code)}* ${t.category}, ${t.unit}${t.device ? ` (${t.device})` : ''}\n   ${clip(t.description, 70)}`)
+          .map((t) => `*#${shortNo(t.code)}* ${t.category}, ${t.unit}${t.device ? ` (${t.device})` : ''}${needsApproval(t.category) ? ' [perlu persetujuan]' : ''}\n   ${clip(t.description, 70)}`)
           .join('\n')}\n\nAmbil dengan /ambil <nomor>, contoh */ambil ${shortNo(list[0].code)}*`,
     },
   });
@@ -188,13 +190,15 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     return re.test(text);
   }
 
+  const weak = new Set(config.keywords?.weak || []);
   function detectCategory(text, fallbackName) {
     const t = text.toLowerCase();
     let best = null;
     let bestScore = 0;
     for (const c of categories) {
       const words = config.keywords?.categories?.[c.name] || [];
-      const score = words.filter((w) => hasWord(t, w)).length;
+      // Kata umum seperti "simedic" hanya setengah nilai, supaya tidak menyaingi kata yang spesifik.
+      const score = words.reduce((sum, w) => (hasWord(t, w) ? sum + (weak.has(w) ? 0.5 : 1) : sum), 0);
       if (score > bestScore) {
         best = c;
         bestScore = score;
@@ -263,7 +267,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       'Petugas IT sudah diberi tahu.',
     ];
     if (similar) lines.push(`Catatan: ada tiket serupa dari unit Anda (${similar.code}). Tiket ini tetap diproses.`);
-    if (!urgent) {
+    if (cat.replyNote) lines.push('', cat.replyNote);
+    if (!urgent && !cat.requiresApproval) {
       sessions.set(user.phone, 'upgrade', { code: t.code });
       lines.push('', 'Balas *1* jika sangat mendesak (pekerjaan terhenti atau pasien terdampak).');
     }
@@ -294,8 +299,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     return say(
       phone,
       device
-        ? `Halo ${user.name}.\nApa masalah pada ${deviceName(device)}? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`
-        : `Halo ${user.name} (${user.unit}).\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`,
+        ? `Halo ${user.name}.\nApa masalah pada ${deviceName(device)}? Tulis singkat (menu dan pesan error bila ada), boleh kirim foto.\nJangan kirim data pasien, termasuk di foto layar.`
+        : `Halo ${user.name} (${user.unit}).\nApa masalahnya? Tulis singkat (menu dan pesan error bila ada), boleh kirim foto.\nJangan kirim data pasien, termasuk di foto layar.`,
     );
   }
 
@@ -324,8 +329,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         return say(
           phone,
           dev
-            ? `Terima kasih ${profile.name}.\nApa masalah pada ${deviceName(dev)}? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`
-            : `Terima kasih ${profile.name}.\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`,
+            ? `Terima kasih ${profile.name}.\nApa masalah pada ${deviceName(dev)}? Tulis singkat (menu dan pesan error bila ada), boleh kirim foto.\nJangan kirim data pasien, termasuk di foto layar.`
+            : `Terima kasih ${profile.name}.\nApa masalahnya? Tulis singkat (menu dan pesan error bila ada), boleh kirim foto.\nJangan kirim data pasien, termasuk di foto layar.`,
         );
       }
       case 'desc': {
@@ -485,6 +490,12 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         if (!(await techGuard(user, reply))) return;
         const code = tickets.resolveCode(arg1);
         if (!code) return reply('Format: /selesai 4 printer sudah diganti toner');
+        const target = tickets.byCode(code);
+        if (target && needsApproval(target.category) && tailText.length < 8) {
+          return reply(
+            `${code} adalah koreksi data. Catatan wajib diisi: data yang diubah dan siapa yang menyetujui.\nContoh: /selesai ${shortNo(code)} tanggal lahir diubah di modul pendaftaran, disetujui Ns. Rina`,
+          );
+        }
         const r = tickets.finish(code, phone, tailText, { isAdmin: users.isAdmin(user) });
         if (!r.ok) return reply(r.error);
         await reply(inGroup ? `${code} diselesaikan oleh *${user.name || phone}*.` : `${code} ditandai selesai.`);

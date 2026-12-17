@@ -13,6 +13,7 @@ if (!/^\d{4}-\d{2}$/.test(month)) {
 }
 
 const db = openDb(config.dbPath);
+const approval = new Set(config.categories.filter((c) => c.requiresApproval).map((c) => c.name));
 const localDay = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: config.tz }).format(new Date(iso));
 const localTime = (iso) => (iso ? new Date(iso).toLocaleString('id-ID', { timeZone: config.tz, dateStyle: 'medium', timeStyle: 'short' }) : '');
 
@@ -20,7 +21,8 @@ const rows = db
   .prepare(
     `SELECT t.*, u.name AS assignee_name,
        (SELECT MIN(created_at) FROM ticket_events e WHERE e.ticket_id = t.id AND e.to_status = 'DIPROSES') AS first_taken_at,
-       (SELECT MAX(created_at) FROM ticket_events e WHERE e.ticket_id = t.id AND e.to_status = 'SELESAI') AS finished_at
+       (SELECT MAX(created_at) FROM ticket_events e WHERE e.ticket_id = t.id AND e.to_status = 'SELESAI') AS finished_at,
+       (SELECT note FROM ticket_events e WHERE e.ticket_id = t.id AND e.to_status = 'SELESAI' ORDER BY e.id DESC LIMIT 1) AS finish_note
      FROM tickets t LEFT JOIN users u ON u.phone = t.assignee_phone ORDER BY t.id`,
   )
   .all()
@@ -29,13 +31,14 @@ const rows = db
 const minutes = (a, b) => (a && b ? Math.round((new Date(b) - new Date(a)) / 60000) : '');
 const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
-const header = ['Kode', 'Dibuat', 'Unit', 'Kategori', 'Prioritas', 'Pelapor', 'Nomor Pelapor', 'Masalah', 'Status', 'Petugas', 'Menit sampai diambil', 'Menit sampai selesai', 'Nilai'];
+const header = ['Kode', 'Dibuat', 'Unit', 'Kategori', 'Prioritas', 'Pelapor', 'Nomor Pelapor', 'Masalah', 'Status', 'Petugas', 'Menit sampai diambil', 'Menit sampai selesai', 'Nilai', 'Perangkat', 'Perlu persetujuan', 'Catatan penyelesaian'];
 const lines = [header.map(csvCell).join(',')];
 for (const t of rows) {
   lines.push(
     [
       t.code, localTime(t.created_at), t.unit, t.category, t.priority, t.reporter_name, t.reporter_phone, t.description,
       t.status, t.assignee_name || t.assignee_phone || '', minutes(t.created_at, t.first_taken_at), minutes(t.created_at, t.finished_at), t.rating ?? '',
+      t.device ?? '', approval.has(t.category) ? 'ya' : 'tidak', t.finish_note ?? '',
     ].map(csvCell).join(','),
   );
 }

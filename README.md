@@ -14,6 +14,7 @@ Teknologi: Node.js 20 ke atas, Baileys (WhatsApp tidak resmi, gratis), dan SQLit
 - Lapor dalam satu pesan: `/trouble printer farmasi tidak bisa cetak`. Tidak ada menu bertingkat.
 - Pelapor baru cukup sekali membalas nama dan nomor unit, misalnya `Ani 5`.
 - Kategori dan prioritas terdeteksi otomatis dari kata kunci. Pelapor bisa menaikkan prioritas dengan membalas `1`.
+- Kategori disesuaikan dengan **Simedic**: login dan hak akses, error atau lambat, data tidak muncul, billing dan kasir, resep dan farmasi, BPJS dan bridging, ditambah komputer, printer, dan jaringan.
 - Kabar otomatis saat tiket diambil, ditunda, dan selesai. Pelapor menjawab "sudah beres?". Jika belum, tiket dibuka lagi.
 - Cek tiket sendiri dengan `/tiketku` atau `/status <kode>`.
 - **Scan QR di komputer atau printer**: unit dan perangkat langsung terbaca, jadi pelapor tinggal menulis masalahnya.
@@ -25,6 +26,10 @@ Teknologi: Node.js 20 ke atas, Baileys (WhatsApp tidak resmi, gratis), dan SQLit
 - Satu tiket hanya bisa diambil satu petugas.
 - Pengingat jika tiket belum diambil (digabung dalam satu pesan), lalu eskalasi ke admin.
 - Piket sederhana dengan `/jaga` dan `/libur`.
+
+**Koreksi data**
+- Permintaan koreksi data punya jalur sendiri. Pelapor diingatkan bahwa koreksi perlu persetujuan atasan unit dan agar tidak menulis nama pasien.
+- Petugas IT tidak bisa menutup tiket koreksi data tanpa catatan: data yang diubah dan siapa yang menyetujui. Catatan itu tersimpan di riwayat dan masuk laporan bulanan.
 
 **Untuk manajemen**
 - Nomor tiket otomatis seperti `IT-20261217-001`.
@@ -45,7 +50,7 @@ Teknologi: Node.js 20 ke atas, Baileys (WhatsApp tidak resmi, gratis), dan SQLit
 ```bash
 npm install
 cp .env.example .env     # isi ADMIN_PHONES dengan nomor admin (format 628xxx)
-npm test                 # 41 tes otomatis
+npm test                 # 65 tes otomatis
 ```
 
 ### Coba tanpa WhatsApp (mode demo)
@@ -254,7 +259,7 @@ Backup rutin folder `data/` (file `tiket.db` dan folder `auth`). Pakai `sqlite3 
 npm run report -- 2026-12
 ```
 
-Hasil: `reports/laporan-2026-12.csv` dan ringkasan di layar. Isinya jumlah per status, kategori, dan unit, serta rata-rata menit sampai diambil dan sampai selesai.
+Hasil: `reports/laporan-2026-12.csv` dan ringkasan di layar. Isinya jumlah per status, kategori, dan unit, serta rata-rata menit sampai diambil dan sampai selesai. Kolom CSV mencakup perangkat, penanda perlu persetujuan, dan catatan penyelesaian. Karena kategori dipecah per modul Simedic, laporan ini menunjukkan modul mana yang paling sering bermasalah.
 
 ## Pengaturan
 
@@ -273,11 +278,21 @@ Hasil: `reports/laporan-2026-12.csv` dan ringkasan di layar. Isinya jumlah per s
 | `DISCONNECT_ALERT_MINUTES` | 3 | Lama WhatsApp terputus sebelum peringatan dikirim |
 | `CONTACT_NAME` | IT RSDI Kendal | Nama kontak yang diminta bot untuk disimpan staf |
 
-`config/keywords.json` berisi kata kunci tiap kategori dan kata pemicu Mendesak. Tambahkan kata yang sering dipakai staf. Kata pendek (4 huruf ke bawah) harus cocok utuh. Jika tidak ada yang cocok, kategorinya Lainnya.
+`config/keywords.json` berisi kata kunci tiap kategori dan kata pemicu Mendesak. Tambahkan kata yang sering dipakai staf, misalnya nama menu atau istilah di Simedic.
+- Kategori dengan skor kata kunci tertinggi menang. Jika seri, kategori yang lebih atas di `config/categories.json` menang.
+- Kata di daftar `weak` (misalnya "simedic" dan "aplikasi") hanya bernilai setengah, supaya tidak mengalahkan kata yang lebih spesifik seperti "tagihan" atau "tidak muncul".
+- Kata pendek (4 huruf ke bawah) harus cocok utuh, kata panjang cocok dari awal kata.
+- Jika tidak ada yang cocok, kategorinya Lainnya. Tinjau tiket Lainnya secara berkala untuk menambah kata kunci.
 
 `config/devices.json` berisi daftar komputer dan printer untuk stiker QR. Isi contohnya hanya contoh, ganti sesuai aset rumah sakit.
 
 `config/units.json` dan `config/categories.json` berisi daftar unit dan kategori. Tandai `"critical": true` pada unit dan kategori yang otomatis Mendesak bila keduanya cocok.
+
+Kategori juga bisa memakai dua pengaturan tambahan:
+- `"requiresApproval": true` : tiket hanya bisa ditutup dengan catatan (data yang diubah dan penyetuju), dan petugas diberi tahu bahwa perlu persetujuan.
+- `"replyNote": "..."` : kalimat tambahan yang dikirim ke pelapor saat tiket dibuat.
+
+Keduanya dipakai oleh kategori "Koreksi Data". Sesuaikan kalimatnya dengan aturan rumah sakit.
 
 ## Struktur
 

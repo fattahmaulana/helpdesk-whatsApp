@@ -2,6 +2,16 @@
   { "name": "Komputer / Laptop" },
   { "name": "Printer / Scanner" },
   { "name": "Jaringan / Internet / WiFi", "critical": true },
-  { "name": "SIMRS / Aplikasi", "critical": true },
+  { "name": "Simedic: Login / Akun / Hak akses", "critical": true },
+  { "name": "Simedic: Error / Lambat / Hang", "critical": true },
+  { "name": "Simedic: Data tidak muncul / tidak sesuai", "critical": true },
+  { "name": "Simedic: Billing / Kasir", "critical": true },
+  { "name": "Simedic: Resep / Farmasi", "critical": true },
+  { "name": "BPJS / Klaim / Bridging" },
+  {
+    "name": "Koreksi Data",
+    "requiresApproval": true,
+    "replyNote": "Koreksi data perlu persetujuan atasan unit. Petugas IT akan menghubungi Anda untuk persyaratannya. Jangan tulis nama pasien di chat ini."
+  },
   { "name": "Lainnya" }
 ]
