@@ -1,0 +1,15 @@
+[
+  { "name": "IGD", "critical": true },
+  { "name": "ICU", "critical": true },
+  { "name": "Rawat Inap" },
+  { "name": "Rawat Jalan / Poli" },
+  { "name": "Farmasi", "critical": true },
+  { "name": "Pendaftaran" },
+  { "name": "Kasir" },
+  { "name": "Laboratorium" },
+  { "name": "Radiologi" },
+  { "name": "Kamar Operasi" },
+  { "name": "Rekam Medis" },
+  { "name": "Keuangan / Administrasi" },
+  { "name": "Lainnya" }
+]

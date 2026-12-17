@@ -1,0 +1,7 @@
+[
+  { "name": "Komputer / Laptop" },
+  { "name": "Printer / Scanner" },
+  { "name": "Jaringan / Internet / WiFi", "critical": true },
+  { "name": "SIMRS / Aplikasi", "critical": true },
+  { "name": "Lainnya" }
+]
