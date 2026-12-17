@@ -16,6 +16,7 @@ Teknologi: Node.js 20 ke atas, Baileys (WhatsApp tidak resmi, gratis), dan SQLit
 - Kategori dan prioritas terdeteksi otomatis dari kata kunci. Pelapor bisa menaikkan prioritas dengan membalas `1`.
 - Kabar otomatis saat tiket diambil, ditunda, dan selesai. Pelapor menjawab "sudah beres?". Jika belum, tiket dibuka lagi.
 - Cek tiket sendiri dengan `/tiketku` atau `/status <kode>`.
+- **Scan QR di komputer atau printer**: unit dan perangkat langsung terbaca, jadi pelapor tinggal menulis masalahnya.
 
 **Untuk petugas IT**
 - Notifikasi masuk ke **satu grup WhatsApp IT**. Petugas mengambil dan menyelesaikan tiket langsung dari grup.
@@ -36,13 +37,15 @@ Teknologi: Node.js 20 ke atas, Baileys (WhatsApp tidak resmi, gratis), dan SQLit
 - Batas jumlah pesan per nomor per menit.
 - Peringatan otomatis jika nomor bot logout atau terblokir.
 - Ganti nomor tanpa kehilangan data dan tanpa cetak ulang QR.
+- Pemantau "bot masih hidup": peringatan ke HP petugas IT jika bot atau WhatsApp mati.
+- Spanduk gangguan di halaman tautan, tanpa mengubah kode.
 
 ## Mulai cepat
 
 ```bash
 npm install
 cp .env.example .env     # isi ADMIN_PHONES dengan nomor admin (format 628xxx)
-npm test                 # 27 tes otomatis
+npm test                 # 41 tes otomatis
 ```
 
 ### Coba tanpa WhatsApp (mode demo)
@@ -73,6 +76,52 @@ Ketik satu baris, tunggu balasan, lalu lanjut.
 6. Pasang grup IT (lihat bagian berikut).
 
 Sesi login tersimpan di `data/auth`. Folder ini rahasia dan sudah masuk `.gitignore`.
+
+## QR per perangkat
+
+Tempel stiker QR di setiap komputer dan printer. Staf scan dengan kamera HP, WhatsApp terbuka dengan pesan siap kirim:
+
+```
+/trouble PC-FARMASI-01 
+```
+
+Pelapor tinggal menambahkan masalahnya dan menekan kirim. Bot langsung tahu **unit** dan **perangkat**, jadi tidak ada pertanyaan tambahan. Staf yang baru pertama kali melapor hanya ditanya nama.
+
+```
+Staf: /trouble PC-FARMASI-01 tidak bisa login simrs
+Bot : Halo. Kenalan dulu, cukup sekali. Tulis nama Anda saja. Unit terbaca dari perangkat: Farmasi.
+Staf: Ani
+Bot : Tiket tercatat: IT-20261217-004 | Perangkat: Komputer Farmasi 1 | Kategori: SIMRS / Aplikasi
+```
+
+**Cara menyiapkan:**
+1. Isi daftar aset di `config/devices.json`. Satu baris per perangkat: `code` (huruf, angka, tanda hubung), `unit` (harus sama dengan nama di `config/units.json`), `label`, dan `category` (opsional, dipakai jika teks laporan tidak memuat kata kunci apa pun).
+2. Isi `pageUrl` di `docs/config.json` dengan alamat halaman tautan Anda.
+3. Jalankan `npm run qr`. Hasilnya `qr/stiker.html`: satu poster umum dan satu stiker per perangkat.
+4. Buka `qr/stiker.html` di browser, lalu cetak di kertas stiker. Potong mengikuti garis putus-putus.
+
+QR mengarah ke halaman tautan, bukan langsung ke nomor WhatsApp. Saat nomor bot diganti, cukup ubah `number` di `docs/config.json`. Stiker tidak perlu dicetak ulang.
+
+Kode perangkat yang tidak dikenal diperlakukan sebagai teks biasa, jadi laporan tidak pernah gagal karena salah ketik.
+
+## Spanduk gangguan
+
+Jika bot sedang bermasalah, ubah `notice` di `docs/config.json`, lalu push ke GitHub:
+
+```json
+"notice": "Bot WhatsApp sedang gangguan. Hubungi telepon ekstensi 123."
+```
+
+Semua QR dan tautan akan menampilkan pengumuman itu dan berhenti membuka WhatsApp otomatis. Staf tetap bisa menekan tombol untuk mencoba. Kosongkan lagi `notice` saat bot pulih. Baris `fallback` selalu tampil sebagai nomor telepon cadangan.
+
+## Pemantauan bot
+
+Program yang mati tidak bisa memberi tahu bahwa dirinya mati. Karena itu ada dua lapis:
+
+1. **Heartbeat dari luar.** Selama WhatsApp terhubung, bot menghubungi `HEARTBEAT_URL` tiap 5 menit. Daftarkan alamat dari layanan pemantau, misalnya healthchecks.io atau Uptime Kuma (cek ketentuan paket gratisnya). Jika kiriman berhenti, layanan itu mengirim peringatan ke email atau HP. Ini menangkap komputer mati, listrik padam, internet putus, dan program crash. Atur periode 5 menit dan toleransi 5 menit di layanan itu.
+2. **Peringatan langsung.** Jika program hidup tetapi WhatsApp terputus lebih dari `DISCONNECT_ALERT_MINUTES` (bawaan 3 menit), bot mengirim peringatan ke `ALERT_URL`, lalu memberi kabar saat pulih. Bot juga mengirim kabar setiap kali menyala, jadi Anda tahu setelah listrik padam.
+
+Admin bisa mengirim `/kondisi` ke bot untuk melihat status WhatsApp, lama menyala, antrean kirim, jumlah tiket terbuka, dan apakah grup IT terpasang.
 
 ## Grup IT
 
@@ -131,7 +180,7 @@ Tidak ada nomor tiket yang kembar atau hilang. Pesan dari satu orang diproses be
 |---|---|---|
 | Semua | Chat pribadi | `/trouble <masalah>`, `/tiketku`, `/status <kode>`, `/buka <kode>`, `/batal <kode>`, `/profil`, `/menu` |
 | Petugas | Grup IT atau pribadi | `/daftar`, `/ambil <kode>`, `/selesai <kode> <catatan>`, `/tunda <kode> <alasan>`, `/alih <kode> <nomor>`, `/detail <kode>`, `/foto <kode>`, `/jaga`, `/libur`, `/rekap` |
-| Admin | Chat pribadi | `/tambahpetugas <nomor> <nama>`, `/hapuspetugas <nomor>`, `/petugas` |
+| Admin | Chat pribadi | `/tambahpetugas <nomor> <nama>`, `/hapuspetugas <nomor>`, `/petugas`, `/kondisi` |
 | Admin | Grup IT | `/pasanggrup`, `/lepasgrup` |
 
 Kode boleh disingkat dengan nomor urut hari ini, misalnya `/ambil 4`.
@@ -148,8 +197,9 @@ Database tidak menyimpan nomor bot. Semua tiket, riwayat, petugas, dan pengatura
 4. Jalankan bot lagi dan scan QR dengan nomor baru.
 5. Masukkan nomor baru ke grup IT yang sama. Pengaturan grup tidak perlu diulang.
 6. Ubah `number` di `docs/config.json`, lalu push ke GitHub.
+7. Pasang `notice` sementara di `docs/config.json` jika perlu, dan kabari kepala unit lewat grup koordinasi. Minta staf menyimpan nomor baru dengan nama yang sama, "IT RSDI Kendal".
 
-Poster QR di unit tidak perlu dicetak ulang.
+Poster dan stiker QR tidak perlu dicetak ulang.
 
 ### Tautan tetap dan QR tetap
 
@@ -217,9 +267,15 @@ Hasil: `reports/laporan-2026-12.csv` dan ringkasan di layar. Isinya jumlah per s
 | `ESCALATE_MINUTES` | 30 | Eskalasi ke admin (Mendesak: separuhnya) |
 | `SEND_DELAY_MS` | 1500 | Jeda antar pesan keluar |
 | `MAX_MSG_PER_MINUTE` | 15 | Batas pesan masuk per nomor per menit |
-| `ALERT_URL` | | Alamat peringatan jika nomor bot logout |
+| `ALERT_URL` | | Alamat peringatan (misalnya ntfy.sh) untuk bot menyala, WhatsApp terputus, dan logout |
+| `HEARTBEAT_URL` | | Alamat pemantau luar yang dihubungi bot tiap `HEARTBEAT_MINUTES` |
+| `HEARTBEAT_MINUTES` | 5 | Jarak antar heartbeat |
+| `DISCONNECT_ALERT_MINUTES` | 3 | Lama WhatsApp terputus sebelum peringatan dikirim |
+| `CONTACT_NAME` | IT RSDI Kendal | Nama kontak yang diminta bot untuk disimpan staf |
 
 `config/keywords.json` berisi kata kunci tiap kategori dan kata pemicu Mendesak. Tambahkan kata yang sering dipakai staf. Kata pendek (4 huruf ke bawah) harus cocok utuh. Jika tidak ada yang cocok, kategorinya Lainnya.
+
+`config/devices.json` berisi daftar komputer dan printer untuk stiker QR. Isi contohnya hanya contoh, ganti sesuai aset rumah sakit.
 
 `config/units.json` dan `config/categories.json` berisi daftar unit dan kategori. Tandai `"critical": true` pada unit dan kategori yang otomatis Mendesak bila keduanya cocok.
 
@@ -236,13 +292,14 @@ src/
     users.js          pelapor, petugas, admin
     notifier.js       notifikasi tim: grup, penggabungan, Mendesak
     outbox.js         antrean kirim dengan jeda dan prioritas
+    monitor.js        heartbeat dan peringatan WhatsApp terputus
   gateway/
     baileys.js        satu-satunya file yang bicara ke WhatsApp
     console.js        mode demo
     memory.js         untuk tes
-scripts/              laporan bulanan, tambah petugas, uji beban
+scripts/              laporan bulanan, tambah petugas, uji beban, pembuat stiker QR
 assets/               animasi README
-docs/                 halaman pengalih nomor untuk GitHub Pages
+docs/                 halaman tautan untuk GitHub Pages (nomor, spanduk gangguan, kode perangkat)
 tests/                tes otomatis
 ```
 

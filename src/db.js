@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   priority       TEXT NOT NULL DEFAULT 'Biasa',
   description    TEXT NOT NULL,
   attachment     TEXT,
+  device         TEXT,
   status         TEXT NOT NULL DEFAULT 'BARU'
                  CHECK (status IN ('BARU','DIPROSES','DITUNDA','SELESAI','BATAL')),
   assignee_phone TEXT,
@@ -66,5 +67,8 @@ export function openDb(file) {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  // Migrasi untuk database lama yang dibuat sebelum kolom device ada.
+  const cols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
+  if (!cols.includes('device')) db.exec('ALTER TABLE tickets ADD COLUMN device TEXT');
   return db;
 }

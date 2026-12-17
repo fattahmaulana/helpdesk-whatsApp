@@ -3,6 +3,7 @@ export function createMemoryGateway() {
   const sent = [];
   return {
     name: 'memory',
+    isConnected: () => true,
     sent,
     async start() {},
     async send(phone, text) {

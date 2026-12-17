@@ -6,24 +6,55 @@
   <title>Lapor Trouble IT RSDI Kendal</title>
   <style>
     body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #f4f6f8; color: #1a2530; }
-    main { text-align: center; padding: 24px; max-width: 360px; }
+    main { text-align: center; padding: 24px; max-width: 380px; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p { margin: 8px 0; }
     a.btn { display: inline-block; margin-top: 16px; padding: 14px 24px; background: #1f9d55; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    .device { display: inline-block; padding: 4px 10px; background: #e3eaee; border-radius: 6px; font-weight: 600; margin-top: 4px; }
+    .notice { background: #fff4e5; border: 1px solid #f0b46a; color: #7a4300; border-radius: 8px; padding: 12px 14px; margin: 14px 0; text-align: left; }
+    .fallback { margin-top: 18px; font-size: 14px; color: #5c6b70; }
   </style>
 </head>
 <body>
   <main>
     <h1>Lapor Trouble IT</h1>
+    <div id="notice" class="notice" hidden role="alert"></div>
+    <p id="device-line" hidden>Perangkat: <span id="device" class="device"></span></p>
     <p id="msg">Membuka WhatsApp...</p>
     <a id="link" class="btn" href="#">Buka WhatsApp</a>
+    <p id="fallback" class="fallback" hidden></p>
   </main>
   <script>
-    // Nomor bot dibaca dari config.json. Ganti nomor = ubah satu baris di file itu.
+    // Nomor bot, pengumuman gangguan, dan nomor telepon cadangan dibaca dari config.json.
+    // Ganti nomor atau pasang pengumuman = ubah satu baris di file itu.
+    // Kode perangkat dibaca dari alamat: ?d=PC-FARMASI-01
+    var device = (new URLSearchParams(location.search).get('d') || '').trim();
+    if (!/^[A-Za-z0-9-]{1,40}$/.test(device)) device = '';
+
+    function show(id, text) {
+      var el = document.getElementById(id);
+      el.textContent = text;
+      el.hidden = false;
+    }
+
     fetch('config.json', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (c) {
-        var url = 'https://wa.me/' + c.number + '?text=' + encodeURIComponent(c.text || '/trouble');
+        var text = (c.text || '/trouble') + (device ? ' ' + device + ' ' : '');
+        var url = 'https://wa.me/' + c.number + '?text=' + encodeURIComponent(text);
         document.getElementById('link').href = url;
-        window.location.replace(url);
+        if (device) {
+          document.getElementById('device').textContent = device;
+          document.getElementById('device-line').hidden = false;
+        }
+        if (c.fallback) show('fallback', c.fallback);
+        if (c.notice) {
+          // Ada gangguan: jangan buka WhatsApp otomatis, tampilkan pengumuman dulu.
+          show('notice', c.notice);
+          document.getElementById('msg').textContent = 'Anda tetap bisa mencoba lewat WhatsApp:';
+        } else {
+          window.location.replace(url);
+        }
       })
       .catch(function () {
         document.getElementById('msg').textContent = 'Gagal memuat nomor. Hubungi IT lewat telepon.';

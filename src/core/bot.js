@@ -11,11 +11,13 @@ import { createNotifier, createSettings } from './notifier.js';
  * msg = { from, chat?, text, hasImage?, getMedia?: () => Promise<Buffer> }
  * chat diisi id grup jika pesan datang dari grup WhatsApp.
  */
-export function createBot({ db, outbox, config, clock = () => new Date(), log = console }) {
+export function createBot({ db, outbox, config, clock = () => new Date(), log = console, health = null }) {
   const users = createUsers(db, clock);
   const tickets = createTickets(db, { tz: config.tz, clock });
   const units = config.units;
   const categories = config.categories;
+  const devices = config.devices || [];
+  const startedAt = clock();
 
   users.ensureAdmins(config.adminPhones);
 
@@ -78,6 +80,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       `Prioritas: ${t.priority}`,
       `Kategori: ${t.category}`,
       `Unit: ${t.unit}`,
+      ...(t.device ? [`Perangkat: ${t.device}`] : []),
       `Pelapor: ${t.reporter_name || '-'} (${t.reporter_phone})`,
       `Petugas: ${t.assignee_phone ? nameOf(t.assignee_phone) : '-'}`,
       `Dibuat: ${fmtTime(t.created_at)}`,
@@ -120,6 +123,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         '/tambahpetugas <nomor> <nama>',
         '/hapuspetugas <nomor>',
         '/petugas',
+        '/kondisi : cek kondisi bot',
         '/pasanggrup : ketik di grup IT untuk menjadikannya grup notifikasi',
         '/lepasgrup : kembali ke notifikasi pribadi',
       );
@@ -140,12 +144,12 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     log,
     format: {
       one: (t) =>
-        `*Tiket baru ${t.code}* [${t.priority}]\n${t.category} | ${t.unit}\nPelapor: ${t.reporter_name || '-'} (${t.reporter_phone})\n${t.description}${
+        `*Tiket baru ${t.code}* [${t.priority}]\n${t.category} | ${t.unit}${t.device ? ` | ${t.device}` : ''}\nPelapor: ${t.reporter_name || '-'} (${t.reporter_phone})\n${t.description}${
           t.attachment ? '\n(ada foto, ketik /foto ' + shortNo(t.code) + ')' : ''
         }\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
       many: (list) =>
         `*${list.length} tiket baru*\n${list
-          .map((t) => `*#${shortNo(t.code)}* ${t.category}, ${t.unit}\n   ${clip(t.description, 70)}`)
+          .map((t) => `*#${shortNo(t.code)}* ${t.category}, ${t.unit}${t.device ? ` (${t.device})` : ''}\n   ${clip(t.description, 70)}`)
           .join('\n')}\n\nAmbil dengan /ambil <nomor>, contoh */ambil ${shortNo(list[0].code)}*`,
     },
   });
@@ -154,7 +158,16 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
   const notifyReporter = (t, text) => say(t.reporter_phone, text);
 
   // ---------- alur pelapor ----------
+  const findDevice = (code) => devices.find((d) => d.code.toLowerCase() === String(code).toLowerCase());
+  /** "PC-FARMASI-01 printer macet" menjadi { device, text }. Kode yang tidak dikenal dianggap teks biasa. */
+  function splitDevice(text) {
+    const m = String(text ?? '').match(/^(\S+)\s*([\s\S]*)$/);
+    const device = m && findDevice(m[1]);
+    return device ? { device, text: m[2].trim() } : { device: null, text: String(text ?? '').trim() };
+  }
+  const contactLine = () => `Simpan nomor ini sebagai "${config.contactName}" agar mudah dicari.`;
   const unitList = () => `Balas dengan nama dan nomor unit Anda.\nContoh: Ani 5\n\n${numbered(units)}`;
+  const deviceName = (d) => d.label || d.code;
 
   /** "Ani 5", "Ani, 5" atau "5 Ani" menjadi { name, unit } */
   function parseProfile(text) {
@@ -175,7 +188,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     return re.test(text);
   }
 
-  function detectCategory(text) {
+  function detectCategory(text, fallbackName) {
     const t = text.toLowerCase();
     let best = null;
     let bestScore = 0;
@@ -187,7 +200,12 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         bestScore = score;
       }
     }
-    return best || categories.find((c) => c.name === 'Lainnya') || categories.at(-1);
+    return (
+      best ||
+      (fallbackName && categories.find((c) => c.name === fallbackName)) ||
+      categories.find((c) => c.name === 'Lainnya') ||
+      categories.at(-1)
+    );
   }
 
   function isUrgent(text, unitName, cat) {
@@ -210,17 +228,19 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     }
   }
 
-  async function createReport(user, rawText, msg = {}, pendingFile = null) {
+  async function createReport(user, rawText, msg = {}, pendingFile = null, device = null) {
     const description = rawText || '(hanya foto, tanpa keterangan)';
-    const cat = detectCategory(description);
-    const urgent = isUrgent(description, user.unit, cat);
+    const unit = device?.unit || user.unit;
+    const cat = detectCategory(description, device?.category);
+    const urgent = isUrgent(description, unit, cat);
     const since = new Date(clock().getTime() - 24 * 3600_000).toISOString();
-    const similar = tickets.findSimilarOpen(user.unit, cat.name, since);
+    const similar = tickets.findSimilarOpen(unit, cat.name, since);
 
     const t = tickets.create({
       reporter: user,
-      unit: user.unit,
+      unit,
       category: cat.name,
+      device: device?.code,
       priority: urgent ? 'Mendesak' : 'Biasa',
       description,
     });
@@ -237,6 +257,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     sessions.clear(user.phone);
     const lines = [
       `Tiket tercatat: *${t.code}*`,
+      ...(device ? [`Perangkat: ${deviceName(device)}`] : []),
       `Kategori: ${t.category}`,
       `Prioritas: ${t.priority}${urgent ? ' (otomatis)' : ''}`,
       'Petugas IT sudah diberi tahu.',
@@ -255,14 +276,27 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
 
   async function startReport(user, argsText, msg) {
     const phone = user.phone;
-    if (!user.name || !user.unit) {
+    const { device, text: body } = splitDevice(argsText);
+    // Dari perangkat bertanda QR, unit sudah diketahui sehingga cukup nama.
+    const needProfile = device ? !user.name : !user.name || !user.unit;
+    if (needProfile) {
       const pendingFile = msg.hasImage ? await saveFile(msg, path.join(config.mediaDir, `pending-${phone}.jpg`)) : null;
-      sessions.set(phone, 'reg', { then: 'report', pending: argsText, pendingFile });
-      return say(phone, `Halo. Kenalan dulu, cukup sekali.\n${unitList()}`);
+      sessions.set(phone, 'reg', { then: 'report', pending: body, pendingFile, device: device?.code });
+      return say(
+        phone,
+        device
+          ? `Halo. Kenalan dulu, cukup sekali.\nTulis nama Anda saja. Unit terbaca dari perangkat: ${device.unit}.\n${contactLine()}`
+          : `Halo. Kenalan dulu, cukup sekali.\n${contactLine()}\n${unitList()}`,
+      );
     }
-    if (argsText || msg.hasImage) return createReport(user, argsText, msg);
-    sessions.set(phone, 'desc', {});
-    return say(phone, `Halo ${user.name} (${user.unit}).\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`);
+    if (body || msg.hasImage) return createReport(user, body, msg, null, device);
+    sessions.set(phone, 'desc', { device: device?.code });
+    return say(
+      phone,
+      device
+        ? `Halo ${user.name}.\nApa masalah pada ${deviceName(device)}? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`
+        : `Halo ${user.name} (${user.unit}).\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`,
+    );
   }
 
   // ---------- langkah sesi ----------
@@ -271,20 +305,33 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     const d = s.data;
     switch (s.step) {
       case 'reg': {
-        const profile = parseProfile(text);
-        if (!profile) return say(phone, 'Format: nama lalu nomor unit. Contoh: Ani 5');
+        const dev = d.device ? findDevice(d.device) : null;
+        let profile;
+        if (dev) {
+          const name = text.trim();
+          profile = name.length >= 2 && name.length <= 60 && !/^\d+$/.test(name) ? { name, unit: dev.unit } : null;
+          if (!profile) return say(phone, 'Tulis nama Anda saja, misalnya: Ani');
+        } else {
+          profile = parseProfile(text);
+          if (!profile) return say(phone, 'Format: nama lalu nomor unit. Contoh: Ani 5');
+        }
         users.setProfile(phone, profile.name, profile.unit);
         const fresh = users.get(phone);
         sessions.clear(phone);
         if (d.then !== 'report') return say(phone, `Profil tersimpan: ${profile.name}, ${profile.unit}.`);
-        if (d.pending || d.pendingFile) return createReport(fresh, d.pending || '', {}, d.pendingFile);
-        sessions.set(phone, 'desc', {});
-        return say(phone, `Terima kasih ${profile.name}.\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`);
+        if (d.pending || d.pendingFile) return createReport(fresh, d.pending || '', {}, d.pendingFile, dev);
+        sessions.set(phone, 'desc', { device: d.device });
+        return say(
+          phone,
+          dev
+            ? `Terima kasih ${profile.name}.\nApa masalah pada ${deviceName(dev)}? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`
+            : `Terima kasih ${profile.name}.\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`,
+        );
       }
       case 'desc': {
         if (!text && !msg.hasImage) return say(phone, 'Tulis masalahnya singkat, atau kirim foto dengan keterangan.');
         if (text.length > 1000) return say(phone, 'Terlalu panjang. Ringkas maksimal 1000 karakter.');
-        return createReport(user, text, msg);
+        return createReport(user, text, msg, null, d.device ? findDevice(d.device) : null);
       }
       case 'upgrade': {
         sessions.clear(phone);
@@ -514,6 +561,21 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         users.setRole(target, 'staff');
         return reply(`${u.name || target} tidak lagi menjadi petugas IT.`);
       }
+      case 'kondisi': {
+        if (!users.isAdmin(user)) return reply('Perintah ini khusus admin.');
+        const hrs = (clock().getTime() - startedAt.getTime()) / 3_600_000;
+        const lines = [
+          '*Kondisi bot*',
+          `WhatsApp: ${health ? (health.connected() ? 'terhubung' : 'TERPUTUS') : 'tidak diketahui'}`,
+          `Menyala sejak: ${fmtTime(startedAt.toISOString())} (${hrs < 1 ? `${Math.round(hrs * 60)} menit` : `${hrs.toFixed(1)} jam`})`,
+          `Antrean kirim: ${outbox.pending?.() ?? 0} pesan`,
+          `Tiket terbuka: ${tickets.listOpen(1000).length}`,
+          `Petugas jaga: ${users.notifyTargets().length}`,
+          `Grup IT: ${notifier.groupId() ? 'terpasang' : 'belum dipasang'}`,
+        ];
+        return reply(lines.join('\n'));
+      }
+
       case 'petugas': {
         if (!users.isAdmin(user)) return reply('Perintah ini khusus admin.');
         const list = users.listTechs().map((u) => `${u.name || '-'} (${u.phone}) ${u.role}${u.on_duty ? ', jaga' : ', libur'}`);

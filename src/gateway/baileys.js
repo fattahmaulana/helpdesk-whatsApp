@@ -20,6 +20,7 @@ export function createBaileysGateway({ authDir, log = console, onFatal = () => {
   let sock;
   let handler;
   let stopped = false;
+  let connected = false;
   const jidByPhone = new Map(); // nomor -> jid asli (menangani jid @lid)
 
   // Tujuan berisi '@' (misalnya id grup 1203...@g.us) dipakai apa adanya.
@@ -46,8 +47,12 @@ export function createBaileysGateway({ authDir, log = console, onFatal = () => {
         log.info('Scan QR ini dari WhatsApp nomor bot: Perangkat tertaut > Tautkan perangkat');
         qrcode.generate(qr, { small: true });
       }
-      if (connection === 'open') log.info('WhatsApp terhubung.');
+      if (connection === 'open') {
+        connected = true;
+        log.info('WhatsApp terhubung.');
+      }
       if (connection === 'close') {
+        connected = false;
         if (stopped) return;
         const code = lastDisconnect?.error?.output?.statusCode;
         if (code === DisconnectReason.loggedOut) {
@@ -109,6 +114,7 @@ export function createBaileysGateway({ authDir, log = console, onFatal = () => {
 
   return {
     name: 'baileys',
+    isConnected: () => connected,
     async start(onMessage) {
       handler = onMessage;
       await connect();

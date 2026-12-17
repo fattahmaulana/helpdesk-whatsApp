@@ -7,6 +7,7 @@ import readline from 'node:readline';
 export function createConsoleGateway({ log = console } = {}) {
   return {
     name: 'console',
+    isConnected: () => true,
     async start(onMessage) {
       log.info('Mode demo. Ketik: <nomor> <pesan>, contoh: 08123456789 /trouble');
       log.info('Pesan dari grup: grup:<nomor> <pesan>, contoh: grup:0811111 /pasanggrup');

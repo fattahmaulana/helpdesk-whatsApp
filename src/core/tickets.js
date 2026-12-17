@@ -63,7 +63,7 @@ export function createTickets(db, { tz, clock = () => new Date() }) {
       return null;
     },
 
-    create({ reporter, unit, category, priority, description, attachment }) {
+    create({ reporter, unit, category, priority, description, attachment, device }) {
       return db.transaction(() => {
         const stamp = dateStamp(clock(), tz);
         const { n } = db.prepare('SELECT COUNT(*) AS n FROM tickets WHERE code LIKE ?').get(`IT-${stamp}-%`);
@@ -72,9 +72,9 @@ export function createTickets(db, { tz, clock = () => new Date() }) {
         const info = db
           .prepare(
             `INSERT INTO tickets (code, reporter_phone, reporter_name, unit, category, priority, description,
-               attachment, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?, 'BARU', ?, ?)`,
+               attachment, device, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?, 'BARU', ?, ?)`,
           )
-          .run(code, reporter.phone, reporter.name, unit, category, priority, description, attachment ?? null, ts, ts);
+          .run(code, reporter.phone, reporter.name, unit, category, priority, description, attachment ?? null, device ?? null, ts, ts);
         addEvent(info.lastInsertRowid, null, 'BARU', reporter.phone, 'Tiket dibuat');
         return byCode(code);
       })();

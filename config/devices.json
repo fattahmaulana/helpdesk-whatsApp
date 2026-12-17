@@ -1,0 +1,12 @@
+[
+  { "code": "PC-IGD-01", "unit": "IGD", "label": "Komputer IGD 1" },
+  { "code": "PC-IGD-02", "unit": "IGD", "label": "Komputer IGD 2" },
+  { "code": "PRN-IGD-01", "unit": "IGD", "label": "Printer IGD", "category": "Printer / Scanner" },
+  { "code": "PC-FARMASI-01", "unit": "Farmasi", "label": "Komputer Farmasi 1" },
+  { "code": "PRN-FARMASI-01", "unit": "Farmasi", "label": "Printer etiket Farmasi", "category": "Printer / Scanner" },
+  { "code": "PC-PENDAFTARAN-01", "unit": "Pendaftaran", "label": "Komputer Pendaftaran 1" },
+  { "code": "PC-PENDAFTARAN-02", "unit": "Pendaftaran", "label": "Komputer Pendaftaran 2" },
+  { "code": "PC-KASIR-01", "unit": "Kasir", "label": "Komputer Kasir 1" },
+  { "code": "PC-LAB-01", "unit": "Laboratorium", "label": "Komputer Laboratorium 1" },
+  { "code": "PC-RANAP-01", "unit": "Rawat Inap", "label": "Komputer Pos Perawat Rawat Inap" }
+]

@@ -1,4 +1,7 @@
 {
   "number": "628111111111",
-  "text": "/trouble"
+  "text": "/trouble",
+  "pageUrl": "https://fattahmaulana.github.io/helpdesk-whatsapp/",
+  "notice": "",
+  "fallback": "Jika WhatsApp tidak bisa dibuka, hubungi IT lewat telepon ekstensi 123."
 }
