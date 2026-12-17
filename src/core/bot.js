@@ -23,6 +23,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     new Date(iso).toLocaleString('id-ID', { timeZone: config.tz, dateStyle: 'medium', timeStyle: 'short' });
   const nameOf = (phone) => users.get(phone)?.name || phone;
   const numbered = (list) => list.map((x, i) => `${i + 1}. ${x.name ?? x}`).join('\n');
+  const shortNo = (code) => String(Number.parseInt(code.split('-')[2], 10));
   const pick = (text, list) => {
     const n = Number.parseInt(text, 10);
     return Number.isInteger(n) && String(n) === text.trim() && n >= 1 && n <= list.length ? list[n - 1] : null;
@@ -87,6 +88,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     const base = [
       '*Bot Trouble IT RSDI Kendal*',
       '/trouble : buat laporan baru',
+      'Atau langsung: /trouble printer farmasi tidak bisa cetak',
       '/tiketku : lihat tiket Anda',
       '/status <kode> : cek status tiket',
       '/buka <kode> : buka lagi tiket yang belum beres',
@@ -121,62 +123,54 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
   const notifyReporter = (t, text) => say(t.reporter_phone, text);
 
   // ---------- alur pelapor ----------
-  async function startReport(user) {
-    if (!user.name || !user.unit) {
-      sessions.set(user.phone, 'reg_name', { then: 'report' });
-      return say(user.phone, 'Halo. Ini laporan pertama Anda, jadi kami perlu data singkat.\nSiapa nama Anda?');
+  const unitList = () => `Balas dengan nama dan nomor unit Anda.\nContoh: Ani 5\n\n${numbered(units)}`;
+
+  /** "Ani 5", "Ani, 5" atau "5 Ani" menjadi { name, unit } */
+  function parseProfile(text) {
+    const m = text.match(/^(.*?)[\s,]+(\d{1,2})$/) || text.match(/^(\d{1,2})[\s,]+(.*)$/);
+    if (!m) return null;
+    const [rawName, num] = /^\d/.test(m[1]) ? [m[2], m[1]] : [m[1], m[2]];
+    const unit = units[Number(num) - 1];
+    const name = rawName.trim().replace(/,+$/, '').trim();
+    if (!unit || name.length < 2 || name.length > 60) return null;
+    return { name, unit: unit.name };
+  }
+
+  const escapeRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /** Kata pendek harus cocok utuh (lan, pc). Kata panjang cocok dari awal kata (print, printer). */
+  function hasWord(text, w) {
+    const left = '(^|[^a-z0-9])';
+    const re = new RegExp(w.length >= 5 ? `${left}${escapeRe(w)}` : `${left}${escapeRe(w)}([^a-z0-9]|$)`);
+    return re.test(text);
+  }
+
+  function detectCategory(text) {
+    const t = text.toLowerCase();
+    let best = null;
+    let bestScore = 0;
+    for (const c of categories) {
+      const words = config.keywords?.categories?.[c.name] || [];
+      const score = words.filter((w) => hasWord(t, w)).length;
+      if (score > bestScore) {
+        best = c;
+        bestScore = score;
+      }
     }
-    return askCategory(user);
+    return best || categories.find((c) => c.name === 'Lainnya') || categories.at(-1);
   }
 
-  function askCategory(user) {
-    sessions.set(user.phone, 'category', {});
-    return say(user.phone, `Halo ${user.name} (${user.unit}).\nApa jenis masalahnya?\n${numbered(categories)}\n\nBalas dengan angka. Ketik /batal untuk berhenti.`);
+  function isUrgent(text, unitName, cat) {
+    const unit = units.find((u) => u.name === unitName);
+    if (unit?.critical && cat?.critical) return true;
+    const t = text.toLowerCase();
+    return (config.keywords?.urgent || []).some((w) => hasWord(t, w));
   }
 
-  function askUnit(phone) {
-    return say(phone, `Unit Anda?\n${numbered(units)}\n\nBalas dengan angka.`);
-  }
-
-  function askDescription(phone) {
-    return say(
-      phone,
-      'Jelaskan masalahnya singkat. Boleh kirim foto dengan keterangan.\nJangan kirim nama atau data pasien.',
-    );
-  }
-
-  async function afterCategory(user, data) {
-    const unit = units.find((u) => u.name === user.unit);
-    const cat = categories.find((c) => c.name === data.category);
-    const since = new Date(clock().getTime() - 24 * 3600_000).toISOString();
-    const similar = tickets.findSimilarOpen(user.unit, data.category, since);
-    if (similar) {
-      sessions.set(user.phone, 'dup', { ...data, similar: similar.code });
-      return say(
-        user.phone,
-        `Sudah ada tiket serupa dari unit ${user.unit}:\n${ticketLine(similar)}\n\n1. Tetap buat tiket baru\n2. Pantau tiket itu saja`,
-      );
-    }
-    return choosePriority(user, data, unit, cat);
-  }
-
-  async function choosePriority(user, data, unit = units.find((u) => u.name === user.unit), cat = categories.find((c) => c.name === data.category)) {
-    if (unit?.critical && cat?.critical) {
-      data.priority = 'Mendesak';
-      sessions.set(user.phone, 'desc', data);
-      await say(user.phone, 'Unit dan jenis masalah ini kami tandai *Mendesak* otomatis.');
-      return askDescription(user.phone);
-    }
-    sessions.set(user.phone, 'priority', data);
-    return say(user.phone, 'Seberapa mendesak?\n1. Biasa\n2. Mendesak (pekerjaan terhenti atau pasien terdampak)');
-  }
-
-  async function saveAttachment(msg, code) {
+  async function saveFile(msg, file) {
     if (!msg.hasImage || !msg.getMedia) return null;
     try {
       const buf = await msg.getMedia();
       fs.mkdirSync(config.mediaDir, { recursive: true });
-      const file = path.join(config.mediaDir, `${code}.jpg`);
       fs.writeFileSync(file, buf);
       return file;
     } catch (e) {
@@ -185,29 +179,61 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     }
   }
 
-  async function finishReport(user, data, text, msg) {
-    const description = text || '(hanya foto, tanpa keterangan)';
-    // buat tiket dulu agar dapat kode, lampiran disimpan sesudahnya
+  async function createReport(user, rawText, msg = {}, pendingFile = null) {
+    const description = rawText || '(hanya foto, tanpa keterangan)';
+    const cat = detectCategory(description);
+    const urgent = isUrgent(description, user.unit, cat);
+    const since = new Date(clock().getTime() - 24 * 3600_000).toISOString();
+    const similar = tickets.findSimilarOpen(user.unit, cat.name, since);
+
     const t = tickets.create({
       reporter: user,
       unit: user.unit,
-      category: data.category,
-      priority: data.priority,
+      category: cat.name,
+      priority: urgent ? 'Mendesak' : 'Biasa',
       description,
     });
-    const file = await saveAttachment(msg, t.code);
-    if (file) db.prepare('UPDATE tickets SET attachment = ? WHERE id = ?').run(file, t.id);
-    sessions.clear(user.phone);
 
-    await say(
-      user.phone,
-      `Tiket tercatat: *${t.code}*\nPrioritas: ${t.priority}\nPetugas IT sudah diberi tahu.\nCek status: /status ${t.code}`,
-    );
+    let file = null;
+    if (pendingFile && fs.existsSync(pendingFile)) {
+      file = path.join(config.mediaDir, `${t.code}.jpg`);
+      fs.renameSync(pendingFile, file);
+    } else {
+      file = await saveFile(msg, path.join(config.mediaDir, `${t.code}.jpg`));
+    }
+    if (file) db.prepare('UPDATE tickets SET attachment = ? WHERE id = ?').run(file, t.id);
+
+    sessions.clear(user.phone);
+    const lines = [
+      `Tiket tercatat: *${t.code}*`,
+      `Kategori: ${t.category}`,
+      `Prioritas: ${t.priority}${urgent ? ' (otomatis)' : ''}`,
+      'Petugas IT sudah diberi tahu.',
+    ];
+    if (similar) lines.push(`Catatan: ada tiket serupa dari unit Anda (${similar.code}). Tiket ini tetap diproses.`);
+    if (!urgent) {
+      sessions.set(user.phone, 'upgrade', { code: t.code });
+      lines.push('', 'Balas *1* jika sangat mendesak (pekerjaan terhenti atau pasien terdampak).');
+    }
+    await say(user.phone, lines.join('\n'));
+
     await notifyTechs(
       `*Tiket baru ${t.code}* [${t.priority}]\n${t.category}\nUnit: ${t.unit}\nPelapor: ${user.name} (${user.phone})\n${description}${
         file ? '\n(ada foto, ketik /foto ' + t.code + ')' : ''
-      }\n\nBalas */ambil ${t.code.split('-')[2].replace(/^0+/, '')}* untuk menangani.`,
+      }\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
     );
+  }
+
+  async function startReport(user, argsText, msg) {
+    const phone = user.phone;
+    if (!user.name || !user.unit) {
+      const pendingFile = msg.hasImage ? await saveFile(msg, path.join(config.mediaDir, `pending-${phone}.jpg`)) : null;
+      sessions.set(phone, 'reg', { then: 'report', pending: argsText, pendingFile });
+      return say(phone, `Halo. Kenalan dulu, cukup sekali.\n${unitList()}`);
+    }
+    if (argsText || msg.hasImage) return createReport(user, argsText, msg);
+    sessions.set(phone, 'desc', {});
+    return say(phone, `Halo ${user.name} (${user.unit}).\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`);
   }
 
   // ---------- langkah sesi ----------
@@ -215,48 +241,34 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     const phone = user.phone;
     const d = s.data;
     switch (s.step) {
-      case 'reg_name': {
-        if (text.length < 2 || text.length > 60) return say(phone, 'Nama tidak valid. Tulis nama Anda.');
-        sessions.set(phone, 'reg_unit', { ...d, name: text });
-        return askUnit(phone);
-      }
-      case 'reg_unit': {
-        const u = pick(text, units);
-        if (!u) return say(phone, `Pilihan tidak valid. Balas dengan angka 1 sampai ${units.length}.`);
-        users.setProfile(phone, d.name, u.name);
+      case 'reg': {
+        const profile = parseProfile(text);
+        if (!profile) return say(phone, 'Format: nama lalu nomor unit. Contoh: Ani 5');
+        users.setProfile(phone, profile.name, profile.unit);
         const fresh = users.get(phone);
-        if (d.then === 'report') return askCategory(fresh);
         sessions.clear(phone);
-        return say(phone, `Profil tersimpan: ${d.name}, ${u.name}.`);
-      }
-      case 'category': {
-        const c = pick(text, categories);
-        if (!c) return say(phone, `Pilihan tidak valid. Balas dengan angka 1 sampai ${categories.length}.`);
-        return afterCategory(user, { category: c.name });
-      }
-      case 'dup': {
-        if (text === '1') return choosePriority(user, { category: d.category });
-        if (text === '2') {
-          sessions.clear(phone);
-          const t = tickets.byCode(d.similar);
-          return say(phone, ticketDetail(t));
-        }
-        return say(phone, 'Balas 1 atau 2.');
-      }
-      case 'priority': {
-        if (text !== '1' && text !== '2') return say(phone, 'Balas 1 (Biasa) atau 2 (Mendesak).');
-        sessions.set(phone, 'desc', { ...d, priority: text === '2' ? 'Mendesak' : 'Biasa' });
-        return askDescription(phone);
+        if (d.then !== 'report') return say(phone, `Profil tersimpan: ${profile.name}, ${profile.unit}.`);
+        if (d.pending || d.pendingFile) return createReport(fresh, d.pending || '', {}, d.pendingFile);
+        sessions.set(phone, 'desc', {});
+        return say(phone, `Terima kasih ${profile.name}.\nApa masalahnya? Tulis singkat, boleh kirim foto.\nJangan kirim data pasien.`);
       }
       case 'desc': {
-        if (!text && !msg.hasImage) return say(phone, 'Tulis penjelasan singkat atau kirim foto dengan keterangan.');
+        if (!text && !msg.hasImage) return say(phone, 'Tulis masalahnya singkat, atau kirim foto dengan keterangan.');
         if (text.length > 1000) return say(phone, 'Terlalu panjang. Ringkas maksimal 1000 karakter.');
-        return finishReport(user, d, text, msg);
+        return createReport(user, text, msg);
+      }
+      case 'upgrade': {
+        sessions.clear(phone);
+        if (text !== '1') return say(phone, 'Halo. Ketik /trouble untuk membuat laporan, atau /menu untuk daftar perintah.');
+        const r = tickets.raisePriority(d.code, phone);
+        if (!r.ok) return say(phone, r.error);
+        await say(phone, `Prioritas ${d.code} dinaikkan menjadi *Mendesak*.`);
+        return notifyTechs(`*Prioritas naik ${d.code}* menjadi Mendesak.\n${r.ticket.category}, ${r.ticket.unit}\nBalas */ambil ${shortNo(d.code)}* untuk menangani.`);
       }
       case 'confirm_close': {
         if (text === '1') {
           sessions.set(phone, 'rate', { code: d.code });
-          return say(phone, 'Terima kasih. Beri nilai layanan 1 sampai 5 (5 terbaik), atau 0 untuk lewati.');
+          return say(phone, 'Terima kasih. Jika berkenan, beri nilai 1 sampai 5 (5 terbaik). Abaikan jika tidak mau.');
         }
         if (text === '2') {
           sessions.clear(phone);
@@ -265,10 +277,12 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         return say(phone, 'Balas 1 (sudah beres) atau 2 (belum beres).');
       }
       case 'rate': {
-        const n = Number.parseInt(text, 10);
-        if (!(n >= 0 && n <= 5) || String(n) !== text) return say(phone, 'Balas angka 0 sampai 5.');
-        if (n > 0) tickets.setRating(d.code, n);
         sessions.clear(phone);
+        const n = Number.parseInt(text, 10);
+        if (!(n >= 1 && n <= 5) || String(n) !== text) {
+          return say(phone, 'Halo. Ketik /trouble untuk membuat laporan, atau /menu untuk daftar perintah.');
+        }
+        tickets.setRating(d.code, n);
         return say(phone, 'Terima kasih atas masukannya.');
       }
       default:
@@ -310,7 +324,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       case 'trouble':
       case 'lapor':
         sessions.clear(phone);
-        return startReport(user);
+        return startReport(user, args, msg);
 
       case 'menu':
       case 'bantuan':
@@ -318,8 +332,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         return say(phone, helpText(user));
 
       case 'profil':
-        sessions.set(phone, 'reg_name', { then: 'profile' });
-        return say(phone, 'Siapa nama Anda?');
+        sessions.set(phone, 'reg', { then: 'profile' });
+        return say(phone, unitList());
 
       case 'batal': {
         if (!arg1) return say(phone, 'Laporan dibatalkan. Ketik /trouble untuk mulai lagi.');
@@ -394,7 +408,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         if (!r.ok) return say(phone, r.error);
         await say(phone, `${code} ditandai selesai.`);
         const rep = r.ticket.reporter_phone;
-        const busy = sessions.get(rep);
+        const busyS = sessions.get(rep);
+        const busy = busyS && busyS.step !== 'upgrade';
         let text = `Tiket ${code} selesai ditangani oleh ${user.name || 'petugas IT'}.${tailText ? `\nCatatan: ${tailText}` : ''}`;
         if (!busy) {
           sessions.set(rep, 'confirm_close', { code });
@@ -521,7 +536,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       const escalateBefore = new Date(t - config.escalateMinutes * k * 60_000).toISOString();
       for (const tk of tickets.needReminder(remindBefore, priority)) {
         tickets.markReminded(tk.id);
-        await notifyTechs(`*Pengingat:* ${tk.code} [${tk.priority}] belum diambil.\n${tk.category}, ${tk.unit}\nBalas /ambil ${tk.code.split('-')[2].replace(/^0+/, '')}`);
+        await notifyTechs(`*Pengingat:* ${tk.code} [${tk.priority}] belum diambil.\n${tk.category}, ${tk.unit}\nBalas /ambil ${shortNo(tk.code)}`);
       }
       for (const tk of tickets.needEscalation(escalateBefore, priority)) {
         tickets.markEscalated(tk.id);

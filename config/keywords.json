@@ -1,0 +1,9 @@
+{
+  "categories": {
+    "Komputer / Laptop": ["komputer", "pc", "laptop", "monitor", "cpu", "mouse", "keyboard", "hang", "lemot", "lambat", "tidak menyala", "blue screen", "windows", "ups", "layar", "mati sendiri", "restart sendiri"],
+    "Printer / Scanner": ["printer", "print", "cetak", "mencetak", "scan", "scanner", "toner", "tinta", "kertas", "label", "barcode"],
+    "Jaringan / Internet / WiFi": ["wifi", "wi-fi", "internet", "jaringan", "koneksi", "lan", "router", "switch", "hotspot", "sinyal", "tidak terhubung", "offline"],
+    "SIMRS / Aplikasi": ["simrs", "aplikasi", "login", "password", "bpjs", "klaim", "pcare", "vclaim", "billing", "sistem", "antrian", "antrean", "resep", "error", "data tidak muncul", "tidak bisa input", "tidak bisa buka"]
+  },
+  "urgent": ["darurat", "mati total", "semua komputer", "seluruh", "tidak bisa sama sekali", "pasien menunggu", "antrian panjang", "antrean panjang", "server down", "down"]
+}

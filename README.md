@@ -6,12 +6,13 @@ Tumpukan teknologi: Node.js 20 atau lebih baru, Baileys (WhatsApp tidak resmi, g
 
 ## Fitur
 
-- Laporan lewat chat `/trouble`. Pelapor lama hanya menjawab 3 pertanyaan (jenis, prioritas, penjelasan).
+- Lapor dalam satu pesan: `/trouble printer farmasi tidak bisa cetak`. Tidak ada menu dan tidak ada pertanyaan lanjutan.
+- Kategori dan prioritas dideteksi otomatis dari kata kunci di `config/keywords.json`. Pelapor bisa menaikkan prioritas dengan membalas `1`.
 - Nomor tiket otomatis: `IT-20261217-001`.
-- Nama dan unit pelapor diminta sekali, lalu diingat dari nomor WhatsApp-nya.
-- Unit kritis (IGD, ICU, Farmasi) dengan masalah jaringan atau SIMRS otomatis berprioritas Mendesak.
+- Pelapor baru cukup membalas satu pesan seperti `Ani 5` (nama dan nomor unit), lalu diingat dari nomor WhatsApp-nya.
+- Unit kritis (IGD, ICU, Farmasi) dengan masalah jaringan atau SIMRS otomatis berprioritas Mendesak. Kata seperti "darurat" dan "mati total" juga memicu Mendesak.
 - Foto lampiran disimpan dan bisa dilihat petugas dengan `/foto`.
-- Deteksi tiket serupa dari unit yang sama dalam 24 jam.
+- Tiket serupa dari unit yang sama dalam 24 jam diberi catatan, tanpa pertanyaan tambahan.
 - Petugas mengambil, menunda, mengalihkan, dan menyelesaikan tiket dari WhatsApp.
 - Hanya satu petugas yang bisa mengambil satu tiket.
 - Jadwal piket sederhana: `/jaga` dan `/libur`. Notifikasi hanya ke petugas yang jaga.
@@ -27,7 +28,7 @@ Tumpukan teknologi: Node.js 20 atau lebih baru, Baileys (WhatsApp tidak resmi, g
 ```bash
 npm install
 cp .env.example .env     # lalu isi ADMIN_PHONES dengan nomor admin (format 628xxx)
-npm test                 # 11 tes otomatis
+npm test                 # 18 tes otomatis
 ```
 
 ### Coba tanpa WhatsApp (mode demo)
@@ -40,7 +41,9 @@ Ketik di terminal dengan format `<nomor> <pesan>`. Contoh:
 
 ```
 0811111 /tambahpetugas 0822222 Budi
-081333 /trouble
+081333 /trouble printer farmasi tidak bisa cetak
+081333 Ani 5
+0822222 /ambil 1
 ```
 
 Ketik satu baris, tunggu balasan, lalu lanjut. Jangan tempel banyak baris sekaligus karena pesan dari nomor berbeda diproses bersamaan.
@@ -134,6 +137,27 @@ npm run report -- 2026-12
 ```
 
 Hasil: `reports/laporan-2026-12.csv` dan ringkasan di layar (jumlah per status, kategori, unit, rata-rata menit sampai diambil, rata-rata menit sampai selesai).
+
+## Alur lapor singkat
+
+Staf lama: satu pesan.
+
+```
+/trouble printer farmasi tidak bisa cetak
+```
+
+Staf baru: dua pesan. Bot meminta nama dan nomor unit sekali, lalu laporan yang sudah ditulis langsung dibuat menjadi tiket.
+
+```
+/trouble printer farmasi tidak bisa cetak
+Ani 5
+```
+
+Bot membalas dengan nomor tiket, kategori, dan prioritas. Jika kategori meleset, petugas IT melihat uraian aslinya, jadi tidak ada laporan yang hilang.
+
+## Mengubah kata kunci
+
+`config/keywords.json` berisi kata kunci tiap kategori dan daftar kata yang memicu prioritas Mendesak. Tambahkan kata yang sering dipakai staf, misalnya nama aplikasi internal. Kata pendek (4 huruf ke bawah) harus cocok utuh, kata panjang cocok dari awal kata. Jika tidak ada yang cocok, kategorinya Lainnya.
 
 ## Mengubah unit dan kategori
 

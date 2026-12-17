@@ -25,5 +25,6 @@ export function loadConfig(env = process.env) {
     alertUrl: env.ALERT_URL || '',
     units: readJson('units.json'),
     categories: readJson('categories.json'),
+    keywords: readJson('keywords.json'),
   };
 }

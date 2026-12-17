@@ -149,6 +149,18 @@ export function createTickets(db, { tz, clock = () => new Date() }) {
       });
     },
 
+    raisePriority(code, actor) {
+      return db.transaction(() => {
+        const t = byCode(code);
+        if (!t) return { ok: false, error: `Tiket ${code} tidak ditemukan.` };
+        if (t.priority === 'Mendesak') return { ok: false, error: `Tiket ${code} sudah berprioritas Mendesak.` };
+        if (!OPEN_STATUSES.includes(t.status)) return { ok: false, error: `Tiket ${code} sudah ditutup.` };
+        db.prepare('UPDATE tickets SET priority = ?, updated_at = ? WHERE id = ?').run('Mendesak', now(), t.id);
+        addEvent(t.id, t.status, t.status, actor, 'Prioritas dinaikkan menjadi Mendesak oleh pelapor');
+        return { ok: true, ticket: byCode(code) };
+      })();
+    },
+
     setRating(code, rating) {
       db.prepare('UPDATE tickets SET rating = ? WHERE code = ?').run(rating, code);
     },
