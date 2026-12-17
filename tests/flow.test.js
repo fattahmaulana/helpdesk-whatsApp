@@ -12,10 +12,10 @@ const TECH = '6281300000001';
 const TECH2 = '6281300000002';
 const ADMIN = '6281400000001';
 
-function setup() {
+function setup(extraEnv = {}) {
   let now = new Date('2026-12-17T02:00:00Z'); // 09.00 WIB
   const clock = () => now;
-  const config = { ...loadConfig({ ADMIN_PHONES: ADMIN, SEND_DELAY_MS: '0', MAX_MSG_PER_MINUTE: '100' }), dbPath: ':memory:' };
+  const config = { ...loadConfig({ ADMIN_PHONES: ADMIN, SEND_DELAY_MS: '0', MAX_MSG_PER_MINUTE: '100', BATCH_SECONDS: '0', ...extraEnv }), dbPath: ':memory:' };
   const db = openDb(':memory:');
   const gw = createMemoryGateway();
   const outbox = createOutbox(gw, { delayMs: 0, log: { error() {} } });
@@ -259,4 +259,133 @@ test('pesan beruntun dari nomor yang sama diproses berurutan', async () => {
   await Promise.all(burst.map((text) => t.bot.handle({ from: STAFF, text })));
   assert.equal(t.db.prepare('SELECT COUNT(*) n FROM tickets').get().n, 1);
   assert.equal(t.db.prepare('SELECT description FROM tickets').get().description, 'SIMRS error login');
+});
+
+// ---------- grup IT, penggabungan notifikasi, prioritas antrean ----------
+const GROUP = '120363000000000001@g.us';
+const OTHER_GROUP = '120363000000000999@g.us';
+const inGroup = async (t, from, text, chat = GROUP) => {
+  await t.bot.handle({ from, chat, text });
+  await t.bot.notifier.flush();
+  await new Promise((r) => setImmediate(r));
+};
+
+test('admin memasang grup IT, tiket baru dikirim sekali ke grup, tidak ke chat pribadi petugas', async () => {
+  const t = setup();
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  assert.match(t.gw.last(GROUP), /sekarang menjadi grup IT/);
+  const before = t.gw.to(TECH).length;
+  await lapor(t, STAFF, 'printer rusak');
+  assert.match(t.gw.last(GROUP), /Tiket baru IT-20261217-001/);
+  assert.equal(t.gw.to(GROUP).filter((m) => /Tiket baru/.test(m.text)).length, 1);
+  assert.equal(t.gw.to(TECH).length, before, 'petugas tidak dapat chat pribadi untuk tiket biasa');
+});
+
+test('petugas mengambil dan menyelesaikan tiket dari grup, pelapor tetap dikabari pribadi', async () => {
+  const t = setup();
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  await lapor(t, STAFF, 'printer rusak');
+  await inGroup(t, TECH, '/ambil 1');
+  assert.match(t.gw.last(GROUP), /\*Budi\* mengambil IT-20261217-001/);
+  assert.match(t.gw.last(STAFF), /sedang ditangani oleh Budi/);
+  await inGroup(t, TECH2, '/ambil 1');
+  assert.match(t.gw.last(GROUP), /sudah diambil petugas lain/);
+  await inGroup(t, TECH, '/selesai 1 toner diganti');
+  await t.say(STAFF, 'x'); // beri waktu antrean
+  assert.ok(t.gw.to(STAFF).some((m) => /selesai ditangani oleh Budi/.test(m.text)));
+});
+
+test('di grup: obrolan biasa, staf, dan grup lain diabaikan; non-admin tidak bisa pasang grup', async () => {
+  const t = setup();
+  await makeTechs(t);
+  await inGroup(t, TECH, '/pasanggrup');
+  assert.match(t.gw.last(GROUP), /Hanya admin/);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  const n = t.gw.to(GROUP).length;
+  await inGroup(t, TECH, 'siap, otw');
+  await inGroup(t, STAFF, '/daftar');
+  await inGroup(t, TECH, '/daftar', OTHER_GROUP);
+  assert.equal(t.gw.to(GROUP).length, n);
+  assert.equal(t.gw.to(OTHER_GROUP).length, 0);
+  await inGroup(t, TECH, '/trouble wifi mati');
+  assert.match(t.gw.last(GROUP), /chat nomor bot secara pribadi/);
+  assert.equal(t.db.prepare('SELECT COUNT(*) n FROM tickets').get().n, 0);
+});
+
+test('tiket Mendesak: seketika ke grup dan juga ke chat pribadi petugas jaga', async () => {
+  const t = setup({ BATCH_SECONDS: '60' });
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  await t.say(TECH2, '/libur');
+  await register(t, STAFF, 'Ani 1'); // IGD
+  await t.say(STAFF, 'wifi putus');
+  assert.match(t.gw.last(GROUP), /\[Mendesak\]/);
+  assert.match(t.gw.last(TECH), /\[Mendesak\]/);
+  assert.doesNotMatch(t.gw.last(TECH2) ?? '', /Tiket baru/);
+});
+
+test('tiket biasa yang masuk berdekatan digabung menjadi satu pesan ke grup', async () => {
+  const t = setup({ BATCH_SECONDS: '60' });
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  const staffs = ['6281200000011', '6281200000012', '6281200000013', '6281200000014', '6281200000015'];
+  for (const [i, p] of staffs.entries()) await lapor(t, p, `printer ruang ${i} rusak`, `Staf${i} ${i + 3}`);
+  assert.equal(t.gw.to(GROUP).filter((m) => /tiket baru/i.test(m.text)).length, 0, 'belum dikirim selama jendela gabung');
+  assert.equal(t.bot.notifier.pending(), 5);
+  await t.bot.notifier.flush();
+  await new Promise((r) => setImmediate(r));
+  const batch = t.gw.to(GROUP).filter((m) => /tiket baru/i.test(m.text));
+  assert.equal(batch.length, 1);
+  assert.match(batch[0].text, /\*5 tiket baru\*/);
+});
+
+test('tiket yang sudah diambil sebelum ringkasan terkirim tidak ikut diringkas', async () => {
+  const t = setup({ BATCH_SECONDS: '60' });
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  await lapor(t, STAFF, 'printer rusak');
+  await lapor(t, STAFF2, 'mouse rusak', 'Rina 6');
+  await t.bot.handle({ from: TECH, chat: GROUP, text: '/ambil 1' });
+  await t.bot.notifier.flush();
+  await new Promise((r) => setImmediate(r));
+  const msg = t.gw.to(GROUP).find((m) => /Tiket baru/.test(m.text));
+  assert.match(msg.text, /IT-20261217-002/);
+  assert.doesNotMatch(msg.text, /IT-20261217-001/);
+});
+
+test('/lepasgrup mengembalikan notifikasi ke chat pribadi', async () => {
+  const t = setup();
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  await inGroup(t, ADMIN, '/lepasgrup');
+  await lapor(t, STAFF, 'printer rusak');
+  assert.match(t.gw.last(TECH), /Tiket baru/);
+});
+
+test('pengingat beberapa tiket digabung jadi satu pesan', async () => {
+  const t = setup();
+  await makeTechs(t);
+  await inGroup(t, ADMIN, '/pasanggrup');
+  await lapor(t, STAFF, 'printer rusak');
+  await lapor(t, STAFF2, 'mouse rusak', 'Rina 6');
+  t.advance(11);
+  await t.bot.runReminders();
+  await new Promise((r) => setImmediate(r));
+  const rem = t.gw.to(GROUP).filter((m) => /Pengingat/.test(m.text));
+  assert.equal(rem.length, 1);
+  assert.match(rem[0].text, /2 tiket belum diambil/);
+});
+
+test('antrean kirim: pesan prioritas tinggi menyalip notifikasi biasa', async () => {
+  const order = [];
+  const gw = { async send(to, text) { order.push(text); } };
+  const outbox = createOutbox(gw, { delayMs: 5 });
+  outbox.send('g', 'biasa-1', { priority: 'normal' });
+  outbox.send('g', 'biasa-2', { priority: 'normal' });
+  outbox.send('g', 'biasa-3', { priority: 'normal' });
+  outbox.send('p', 'balasan', { priority: 'high' });
+  await outbox.flush();
+  assert.deepEqual(order, ['biasa-1', 'balasan', 'biasa-2', 'biasa-3']);
 });

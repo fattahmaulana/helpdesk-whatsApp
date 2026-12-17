@@ -42,11 +42,13 @@ const bot = createBot({ db, outbox, config, log });
 if (!config.adminPhones.length) log.warn('ADMIN_PHONES kosong. Isi di .env agar ada admin pertama.');
 
 await gateway.start((msg) => bot.handle(msg));
+log.info(bot.notifier.groupId() ? `Notifikasi tim ke grup ${bot.notifier.groupId()}` : 'Notifikasi tim ke chat pribadi petugas. Ketik /pasanggrup di grup IT untuk memakai grup.');
 
 setInterval(() => bot.runReminders().catch((e) => log.error(`Pengingat gagal: ${e.message}`)), 60_000);
 
-const shutdown = () => {
-  log.info('Berhenti.');
+const shutdown = async () => {
+  log.info('Berhenti. Mengirim sisa notifikasi...');
+  await Promise.race([bot.notifier.flush().then(() => outbox.flush()), new Promise((r) => setTimeout(r, 15000))]);
   gateway.stop?.();
   db.close();
   process.exit(0);

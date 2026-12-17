@@ -23,6 +23,8 @@ export function loadConfig(env = process.env) {
     maxMsgPerMinute: num(env.MAX_MSG_PER_MINUTE, 15),
     sessionTtlMinutes: num(env.SESSION_TTL_MINUTES, 15),
     alertUrl: env.ALERT_URL || '',
+    batchSeconds: num(env.BATCH_SECONDS, 20),
+    urgentDm: (env.URGENT_DM ?? '1') !== '0',
     units: readJson('units.json'),
     categories: readJson('categories.json'),
     keywords: readJson('keywords.json'),

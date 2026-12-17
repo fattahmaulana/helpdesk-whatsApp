@@ -22,7 +22,8 @@ export function createBaileysGateway({ authDir, log = console, onFatal = () => {
   let stopped = false;
   const jidByPhone = new Map(); // nomor -> jid asli (menangani jid @lid)
 
-  const toJid = (phone) => jidByPhone.get(phone) || `${phone}@s.whatsapp.net`;
+  // Tujuan berisi '@' (misalnya id grup 1203...@g.us) dipakai apa adanya.
+  const toJid = (to) => (String(to).includes('@') ? to : jidByPhone.get(to) || `${to}@s.whatsapp.net`);
 
   async function connect() {
     fs.mkdirSync(authDir, { recursive: true });
@@ -74,23 +75,32 @@ export function createBaileysGateway({ authDir, log = console, onFatal = () => {
   async function onUpsert(m) {
     if (!m.message || m.key.fromMe) return;
     const jid = m.key.remoteJid || '';
-    if (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid === 'status@broadcast') return;
+    if (jid.endsWith('@broadcast')) return;
+    const isGroup = jid.endsWith('@g.us');
 
     const content = normalizeMessageContent(m.message) || m.message;
     const text =
       content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || '';
     const hasImage = !!content.imageMessage;
     if (!text && !hasImage) return;
+    // Di grup, hanya perintah yang diteruskan ke bot.
+    if (isGroup && !text.trim().startsWith('/')) return;
 
-    // Jika jid berbentuk @lid, pakai nomor asli bila tersedia
-    const pnJid = m.key.senderPn || m.key.remoteJidAlt || jid;
-    const phone = pnJid.split('@')[0].split(':')[0];
-    jidByPhone.set(phone, jid);
+    // Nomor pengirim. WhatsApp kadang memakai id samaran (@lid); pakai nomor asli bila tersedia.
+    const senderJid = isGroup
+      ? m.key.participantPn || m.key.participantAlt || m.key.participant || ''
+      : m.key.senderPn || m.key.remoteJidAlt || jid;
+    if (senderJid.endsWith('@lid')) {
+      log.warn(`Pengirim ${senderJid} memakai id samaran (@lid). Nomor aslinya tidak tersedia, pesan mungkin tidak dikenali.`);
+    }
+    const phone = senderJid.split('@')[0].split(':')[0];
+    if (!isGroup) jidByPhone.set(phone, jid);
 
     sock.readMessages([m.key]).catch(() => {});
 
     await handler({
       from: phone,
+      chat: isGroup ? jid : undefined,
       text,
       hasImage,
       getMedia: () => downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }),

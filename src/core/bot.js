@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createUsers, normalizePhone } from './users.js';
 import { createTickets, STATUS_LABEL } from './tickets.js';
+import { createNotifier, createSettings } from './notifier.js';
 
 /**
  * Otak bot. Tidak tahu apa pun tentang WhatsApp.
  * Menerima pesan masuk lewat handle(msg) dan mengirim balasan lewat outbox.
  *
- * msg = { from, text, hasImage?, getMedia?: () => Promise<Buffer> }
+ * msg = { from, chat?, text, hasImage?, getMedia?: () => Promise<Buffer> }
+ * chat diisi id grup jika pesan datang dari grup WhatsApp.
  */
 export function createBot({ db, outbox, config, clock = () => new Date(), log = console }) {
   const users = createUsers(db, clock);
@@ -18,7 +20,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
   users.ensureAdmins(config.adminPhones);
 
   // ---------- util ----------
-  const say = (phone, text) => outbox.send(phone, text);
+  const say = (to, text) => outbox.send(to, text, { priority: 'high' });
+  const makeReply = (to) => Object.assign((text) => say(to, text), { to });
   const fmtTime = (iso) =>
     new Date(iso).toLocaleString('id-ID', { timeZone: config.tz, dateStyle: 'medium', timeStyle: 'short' });
   const nameOf = (phone) => users.get(phone)?.name || phone;
@@ -111,14 +114,42 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       );
     }
     if (users.isAdmin(user)) {
-      base.push('', '*Admin*', '/tambahpetugas <nomor> <nama>', '/hapuspetugas <nomor>', '/petugas');
+      base.push(
+        '',
+        '*Admin*',
+        '/tambahpetugas <nomor> <nama>',
+        '/hapuspetugas <nomor>',
+        '/petugas',
+        '/pasanggrup : ketik di grup IT untuk menjadikannya grup notifikasi',
+        '/lepasgrup : kembali ke notifikasi pribadi',
+      );
     }
     return base.join('\n');
   }
 
   // ---------- notifikasi ----------
-  const notifyTechs = (text, exceptPhone) =>
-    Promise.all(users.notifyTargets().filter((u) => u.phone !== exceptPhone).map((u) => say(u.phone, text)));
+  const settings = createSettings(db);
+  const clip = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}...` : t);
+  const notifier = createNotifier({
+    outbox,
+    users,
+    settings,
+    getTicket: (code) => tickets.byCode(code),
+    batchMs: config.batchSeconds * 1000,
+    urgentDm: config.urgentDm,
+    log,
+    format: {
+      one: (t) =>
+        `*Tiket baru ${t.code}* [${t.priority}]\n${t.category} | ${t.unit}\nPelapor: ${t.reporter_name || '-'} (${t.reporter_phone})\n${t.description}${
+          t.attachment ? '\n(ada foto, ketik /foto ' + shortNo(t.code) + ')' : ''
+        }\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
+      many: (list) =>
+        `*${list.length} tiket baru*\n${list
+          .map((t) => `*#${shortNo(t.code)}* ${t.category}, ${t.unit}\n   ${clip(t.description, 70)}`)
+          .join('\n')}\n\nAmbil dengan /ambil <nomor>, contoh */ambil ${shortNo(list[0].code)}*`,
+    },
+  });
+  const notifyTechs = (text, exceptPhone) => notifier.team(text, { except: exceptPhone });
 
   const notifyReporter = (t, text) => say(t.reporter_phone, text);
 
@@ -215,13 +246,11 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       sessions.set(user.phone, 'upgrade', { code: t.code });
       lines.push('', 'Balas *1* jika sangat mendesak (pekerjaan terhenti atau pasien terdampak).');
     }
-    await say(user.phone, lines.join('\n'));
-
-    await notifyTechs(
-      `*Tiket baru ${t.code}* [${t.priority}]\n${t.category}\nUnit: ${t.unit}\nPelapor: ${user.name} (${user.phone})\n${description}${
-        file ? '\n(ada foto, ketik /foto ' + t.code + ')' : ''
-      }\n\nBalas */ambil ${shortNo(t.code)}* untuk menangani.`,
-    );
+    // Antrekan balasan ke pelapor lebih dulu, lalu langsung masukkan tiket ke tampungan
+    // notifikasi tanpa menunggu balasan terkirim, supaya tiket yang berdekatan tergabung.
+    const replied = say(user.phone, lines.join('\n'));
+    notifier.newTicket(tickets.byCode(t.code));
+    await replied;
   }
 
   async function startReport(user, argsText, msg) {
@@ -263,7 +292,8 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         const r = tickets.raisePriority(d.code, phone);
         if (!r.ok) return say(phone, r.error);
         await say(phone, `Prioritas ${d.code} dinaikkan menjadi *Mendesak*.`);
-        return notifyTechs(`*Prioritas naik ${d.code}* menjadi Mendesak.\n${r.ticket.category}, ${r.ticket.unit}\nBalas */ambil ${shortNo(d.code)}* untuk menangani.`);
+        notifier.team(`*Prioritas naik ${d.code}* menjadi Mendesak.\n${r.ticket.category}, ${r.ticket.unit}\nBalas */ambil ${shortNo(d.code)}* untuk menangani.`, { urgent: true });
+        return;
       }
       case 'confirm_close': {
         if (text === '1') {
@@ -299,17 +329,18 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     if (!r.ok) return say(user.phone, r.error);
     await say(user.phone, `Tiket ${code} dibuka kembali. Petugas akan menindaklanjuti.`);
     const msg = `*Tiket dibuka kembali ${code}*\nPelapor menyatakan masalah belum beres.\n${r.ticket.category}, ${r.ticket.unit}`;
-    if (r.ticket.assignee_phone) return say(r.ticket.assignee_phone, msg);
-    return notifyTechs(msg);
+    if (r.ticket.assignee_phone && !notifier.groupId()) return say(r.ticket.assignee_phone, msg);
+    notifyTechs(msg);
   }
 
-  async function techGuard(user) {
+  async function techGuard(user, reply) {
     if (users.isTech(user)) return true;
-    await say(user.phone, 'Perintah ini khusus petugas IT.');
+    await reply('Perintah ini khusus petugas IT.');
     return false;
   }
 
-  async function command(user, raw, msg) {
+  async function command(user, raw, msg, reply = makeReply(user.phone)) {
+    const inGroup = reply.to !== user.phone;
     const phone = user.phone;
     const [cmdRaw, ...rest] = raw.trim().split(/\s+/);
     const cmd = cmdRaw.slice(1).toLowerCase();
@@ -329,20 +360,21 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       case 'menu':
       case 'bantuan':
       case 'help':
-        return say(phone, helpText(user));
+        return reply(helpText(user));
 
       case 'profil':
         sessions.set(phone, 'reg', { then: 'profile' });
-        return say(phone, unitList());
+        return reply(unitList());
 
       case 'batal': {
-        if (!arg1) return say(phone, 'Laporan dibatalkan. Ketik /trouble untuk mulai lagi.');
+        if (!arg1) return reply('Laporan dibatalkan. Ketik /trouble untuk mulai lagi.');
         const code = tickets.resolveCode(arg1);
-        if (!code) return say(phone, 'Format: /batal IT-20261217-001');
+        if (!code) return reply('Format: /batal IT-20261217-001');
         const r = tickets.cancel(code, phone);
-        if (!r.ok) return say(phone, r.error);
-        await say(phone, `Tiket ${code} dibatalkan.`);
-        return notifyTechs(`Tiket ${code} dibatalkan oleh pelapor.`);
+        if (!r.ok) return reply(r.error);
+        await reply(`Tiket ${code} dibatalkan.`);
+        notifyTechs(`Tiket ${code} dibatalkan oleh pelapor.`);
+        return;
       }
 
       case 'buka':
@@ -353,60 +385,62 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         if (cmd === 'status' && arg1) {
           const code = tickets.resolveCode(arg1);
           const t = code && tickets.byCode(code);
-          if (!t) return say(phone, 'Tiket tidak ditemukan. Cek kodenya, atau ketik /tiketku.');
-          if (t.reporter_phone !== phone && !users.isTech(user)) return say(phone, 'Tiket itu bukan milik Anda.');
+          if (!t) return reply('Tiket tidak ditemukan. Cek kodenya, atau ketik /tiketku.');
+          if (t.reporter_phone !== phone && !users.isTech(user)) return reply('Tiket itu bukan milik Anda.');
           const last = tickets.events(t.id).slice(-3).map((e) => `- ${fmtTime(e.created_at)}: ${e.to_status}${e.note ? ` (${e.note})` : ''}`);
-          return say(phone, `${ticketDetail(t)}\n\nRiwayat terakhir:\n${last.join('\n')}`);
+          return reply(`${ticketDetail(t)}\n\nRiwayat terakhir:\n${last.join('\n')}`);
         }
         const list = tickets.listByReporter(phone);
-        if (!list.length) return say(phone, 'Anda belum punya tiket. Ketik /trouble untuk melapor.');
-        return say(phone, `Tiket terakhir Anda:\n${list.map(ticketLine).join('\n')}`);
+        if (!list.length) return reply('Anda belum punya tiket. Ketik /trouble untuk melapor.');
+        return reply(`Tiket terakhir Anda:\n${list.map(ticketLine).join('\n')}`);
       }
 
       // ----- petugas -----
       case 'daftar': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const list = tickets.listOpen();
-        if (!list.length) return say(phone, 'Tidak ada tiket terbuka.');
-        return say(phone, `Tiket terbuka (${list.length}):\n${list.map(ticketLine).join('\n')}`);
+        if (!list.length) return reply('Tidak ada tiket terbuka.');
+        return reply(`Tiket terbuka (${list.length}):\n${list.map(ticketLine).join('\n')}`);
       }
 
       case 'detail': {
         const code = tickets.resolveCode(arg1);
         const t = code && tickets.byCode(code);
-        if (!t) return say(phone, 'Format: /detail IT-20261217-001 atau /detail 4');
-        if (t.reporter_phone !== phone && !users.isTech(user)) return say(phone, 'Tiket itu bukan milik Anda.');
+        if (!t) return reply('Format: /detail IT-20261217-001 atau /detail 4');
+        if (t.reporter_phone !== phone && !users.isTech(user)) return reply('Tiket itu bukan milik Anda.');
         const ev = tickets.events(t.id).map((e) => `- ${fmtTime(e.created_at)} ${e.from_status ?? '-'} > ${e.to_status} oleh ${nameOf(e.actor_phone)}${e.note ? `: ${e.note}` : ''}`);
-        return say(phone, `${ticketDetail(t)}\n\nRiwayat:\n${ev.join('\n')}`);
+        return reply(`${ticketDetail(t)}\n\nRiwayat:\n${ev.join('\n')}`);
       }
 
       case 'foto': {
         const code = tickets.resolveCode(arg1);
         const t = code && tickets.byCode(code);
-        if (!t) return say(phone, 'Format: /foto IT-20261217-001');
-        if (t.reporter_phone !== phone && !users.isTech(user)) return say(phone, 'Tiket itu bukan milik Anda.');
-        if (!t.attachment || !fs.existsSync(t.attachment)) return say(phone, 'Tiket ini tidak punya foto.');
-        return outbox.sendImage(phone, fs.readFileSync(t.attachment), t.code);
+        if (!t) return reply('Format: /foto IT-20261217-001');
+        if (t.reporter_phone !== phone && !users.isTech(user)) return reply('Tiket itu bukan milik Anda.');
+        if (!t.attachment || !fs.existsSync(t.attachment)) return reply('Tiket ini tidak punya foto.');
+        return outbox.sendImage(reply.to, fs.readFileSync(t.attachment), t.code);
       }
 
       case 'ambil': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const code = tickets.resolveCode(arg1);
-        if (!code) return say(phone, 'Format: /ambil IT-20261217-001 atau /ambil 4');
+        if (!code) return reply('Format: /ambil IT-20261217-001 atau /ambil 4');
         const r = tickets.take(code, phone);
-        if (!r.ok) return say(phone, r.error);
-        await say(phone, `Anda menangani ${code}.\n${ticketDetail(r.ticket)}`);
+        if (!r.ok) return reply(r.error);
+        await reply(inGroup ? `*${user.name || phone}* mengambil ${code}.` : `Anda menangani ${code}.\n${ticketDetail(r.ticket)}`);
         await notifyReporter(r.ticket, `Tiket ${code} sedang ditangani oleh ${user.name || 'petugas IT'}.`);
-        return notifyTechs(`${code} diambil oleh ${user.name || phone}.`, phone);
+        // Di grup semua petugas sudah melihat balasan di atas, jadi tidak perlu pesan tambahan.
+        if (!inGroup) notifyTechs(`${code} diambil oleh ${user.name || phone}.`, phone);
+        return;
       }
 
       case 'selesai': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const code = tickets.resolveCode(arg1);
-        if (!code) return say(phone, 'Format: /selesai 4 printer sudah diganti toner');
+        if (!code) return reply('Format: /selesai 4 printer sudah diganti toner');
         const r = tickets.finish(code, phone, tailText, { isAdmin: users.isAdmin(user) });
-        if (!r.ok) return say(phone, r.error);
-        await say(phone, `${code} ditandai selesai.`);
+        if (!r.ok) return reply(r.error);
+        await reply(inGroup ? `${code} diselesaikan oleh *${user.name || phone}*.` : `${code} ditandai selesai.`);
         const rep = r.ticket.reporter_phone;
         const busyS = sessions.get(rep);
         const busy = busyS && busyS.step !== 'upgrade';
@@ -421,37 +455,38 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
       }
 
       case 'tunda': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const code = tickets.resolveCode(arg1);
-        if (!code) return say(phone, 'Format: /tunda 4 menunggu sparepart');
+        if (!code) return reply('Format: /tunda 4 menunggu sparepart');
         const r = tickets.hold(code, phone, tailText, { isAdmin: users.isAdmin(user) });
-        if (!r.ok) return say(phone, r.error);
-        await say(phone, `${code} ditunda.`);
+        if (!r.ok) return reply(r.error);
+        await reply(`${code} ditunda.`);
         return notifyReporter(r.ticket, `Tiket ${code} ditunda sementara.${tailText ? `\nAlasan: ${tailText}` : ''}`);
       }
 
       case 'alih': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const code = tickets.resolveCode(arg1);
         const target = normalizePhone(tail[0]);
         const targetUser = target && users.get(target);
-        if (!code || !targetUser || !users.isTech(targetUser)) return say(phone, 'Format: /alih 4 08123456789 (nomor harus petugas terdaftar)');
+        if (!code || !targetUser || !users.isTech(targetUser)) return reply('Format: /alih 4 08123456789 (nomor harus petugas terdaftar)');
         const r = tickets.reassign(code, phone, target);
-        if (!r.ok) return say(phone, r.error);
-        await say(phone, `${code} dialihkan ke ${targetUser.name || target}.`);
+        if (!r.ok) return reply(r.error);
+        await reply(`${code} dialihkan ke ${targetUser.name || target}.`);
         await say(target, `Anda diberi tiket ${code}.\n${ticketDetail(r.ticket)}`);
         return notifyReporter(r.ticket, `Tiket ${code} kini ditangani oleh ${targetUser.name || 'petugas IT'}.`);
       }
 
       case 'jaga':
       case 'libur': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         users.setDuty(phone, cmd === 'jaga');
-        return say(phone, cmd === 'jaga' ? 'Anda sekarang jaga. Notifikasi tiket baru akan masuk.' : 'Anda libur. Notifikasi tiket baru dimatikan.');
+        const who = inGroup ? `${user.name || phone}` : 'Anda';
+        return reply(cmd === 'jaga' ? `${who} sekarang jaga.` : `${who} libur. Notifikasi pribadi dimatikan.`);
       }
 
       case 'rekap': {
-        if (!(await techGuard(user))) return;
+        if (!(await techGuard(user, reply))) return;
         const start = new Date(clock());
         // awal hari pada zona waktu rumah sakit
         const day = new Intl.DateTimeFormat('en-CA', { timeZone: config.tz }).format(start);
@@ -459,34 +494,34 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         const since = new Date(new Date(`${day}T00:00:00Z`).getTime() - offsetMs).toISOString();
         const s = tickets.todaySummary(since);
         const open = s.open.map((o) => `${STATUS_LABEL[o.status]}: ${o.n}`).join('\n') || 'Tidak ada tiket terbuka';
-        return say(phone, `*Rekap hari ini*\nTiket masuk: ${s.created}\nTiket selesai: ${s.done}\n\n${open}`);
+        return reply(`*Rekap hari ini*\nTiket masuk: ${s.created}\nTiket selesai: ${s.done}\n\n${open}`);
       }
 
       // ----- admin -----
       case 'tambahpetugas': {
-        if (!users.isAdmin(user)) return say(phone, 'Perintah ini khusus admin.');
+        if (!users.isAdmin(user)) return reply('Perintah ini khusus admin.');
         const target = normalizePhone(arg1);
-        if (!target || target.length < 9 || !tailText) return say(phone, 'Format: /tambahpetugas 08123456789 Budi');
+        if (!target || target.length < 9 || !tailText) return reply('Format: /tambahpetugas 08123456789 Budi');
         users.setRole(target, 'tech', tailText);
         db.prepare('UPDATE users SET name = ? WHERE phone = ?').run(tailText, target);
-        return say(phone, `${tailText} (${target}) ditambahkan sebagai petugas IT.`);
+        return reply(`${tailText} (${target}) ditambahkan sebagai petugas IT.`);
       }
       case 'hapuspetugas': {
-        if (!users.isAdmin(user)) return say(phone, 'Perintah ini khusus admin.');
+        if (!users.isAdmin(user)) return reply('Perintah ini khusus admin.');
         const target = normalizePhone(arg1);
         const u = target && users.get(target);
-        if (!u || u.role !== 'tech') return say(phone, 'Nomor itu bukan petugas IT biasa.');
+        if (!u || u.role !== 'tech') return reply('Nomor itu bukan petugas IT biasa.');
         users.setRole(target, 'staff');
-        return say(phone, `${u.name || target} tidak lagi menjadi petugas IT.`);
+        return reply(`${u.name || target} tidak lagi menjadi petugas IT.`);
       }
       case 'petugas': {
-        if (!users.isAdmin(user)) return say(phone, 'Perintah ini khusus admin.');
+        if (!users.isAdmin(user)) return reply('Perintah ini khusus admin.');
         const list = users.listTechs().map((u) => `${u.name || '-'} (${u.phone}) ${u.role}${u.on_duty ? ', jaga' : ', libur'}`);
-        return say(phone, list.length ? list.join('\n') : 'Belum ada petugas.');
+        return reply(list.length ? list.join('\n') : 'Belum ada petugas.');
       }
 
       default:
-        return say(phone, `Perintah /${cmd} tidak dikenal. Ketik /menu untuk daftar perintah.`);
+        return reply(`Perintah /${cmd} tidak dikenal. Ketik /menu untuk daftar perintah.`);
     }
   }
 
@@ -498,7 +533,7 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     const phone = normalizePhone(msg.from);
     if (!phone) return Promise.resolve();
     const prev = tails.get(phone) || Promise.resolve();
-    const run = prev.then(() => process(phone, msg));
+    const run = prev.then(() => (msg.chat ? groupMessage(phone, msg) : processMessage(phone, msg)));
     const tail = run.catch(() => {}).then(() => {
       if (tails.get(phone) === tail) tails.delete(phone);
     });
@@ -506,7 +541,39 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
     return run;
   }
 
-  async function process(phone, msg) {
+  /**
+   * Pesan dari grup. Hanya perintah (diawali /) dari petugas terdaftar di grup IT yang diproses.
+   * Obrolan biasa di grup diabaikan supaya bot tidak ramai.
+   */
+  async function groupMessage(phone, msg) {
+    const text = (msg.text ?? '').trim();
+    if (!text.startsWith('/')) return;
+    if (!allow(phone)) return;
+    const user = users.get(phone);
+    const cmd = text.split(/\s+/)[0].slice(1).toLowerCase();
+    const reply = makeReply(msg.chat);
+    try {
+      if (cmd === 'pasanggrup') {
+        if (!users.isAdmin(user)) return reply('Hanya admin yang bisa memasang grup IT.');
+        settings.set('it_group', msg.chat);
+        return reply('Grup ini sekarang menjadi grup IT. Notifikasi tiket akan masuk ke sini.');
+      }
+      if (msg.chat !== notifier.groupId()) return; // grup lain diabaikan
+      if (!users.isTech(user)) return;
+      if (cmd === 'lepasgrup') {
+        if (!users.isAdmin(user)) return reply('Hanya admin yang bisa melepas grup IT.');
+        settings.del('it_group');
+        return reply('Grup IT dilepas. Notifikasi kembali dikirim ke chat pribadi petugas.');
+      }
+      if (cmd === 'trouble' || cmd === 'lapor') return reply('Untuk melapor, chat nomor bot secara pribadi.');
+      return await command(user, text, msg, reply);
+    } catch (e) {
+      log.error?.(`[bot] error pada pesan grup dari ${phone}: ${e.stack || e.message}`);
+      await reply('Maaf, terjadi kesalahan. Coba lagi.');
+    }
+  }
+
+  async function processMessage(phone, msg) {
     if (!allow(phone)) {
       log.warn?.(`[bot] ${phone} melewati batas pesan, diabaikan`);
       return;
@@ -530,13 +597,14 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
   // ---------- pengingat dan eskalasi ----------
   async function runReminders() {
     const t = clock().getTime();
+    const due = [];
     for (const priority of ['Biasa', 'Mendesak']) {
       const k = priority === 'Mendesak' ? 0.5 : 1;
       const remindBefore = new Date(t - config.reminderMinutes * k * 60_000).toISOString();
       const escalateBefore = new Date(t - config.escalateMinutes * k * 60_000).toISOString();
       for (const tk of tickets.needReminder(remindBefore, priority)) {
         tickets.markReminded(tk.id);
-        await notifyTechs(`*Pengingat:* ${tk.code} [${tk.priority}] belum diambil.\n${tk.category}, ${tk.unit}\nBalas /ambil ${shortNo(tk.code)}`);
+        due.push(tk);
       }
       for (const tk of tickets.needEscalation(escalateBefore, priority)) {
         tickets.markEscalated(tk.id);
@@ -544,7 +612,14 @@ export function createBot({ db, outbox, config, clock = () => new Date(), log = 
         await Promise.all(admins.map((a) => say(a.phone, `*Eskalasi:* ${tk.code} [${tk.priority}] belum diambil lebih dari ${Math.round(config.escalateMinutes * k)} menit.\n${tk.category}, ${tk.unit}`)));
       }
     }
+    if (due.length) {
+      // Semua pengingat digabung jadi satu pesan.
+      const lines = due.map((tk) => `*#${shortNo(tk.code)}* [${tk.priority}] ${tk.category}, ${tk.unit}`);
+      notifier.team(`*Pengingat:* ${due.length} tiket belum diambil\n${lines.join('\n')}\n\nBalas /ambil <nomor>`, {
+        urgent: due.some((tk) => tk.priority === 'Mendesak'),
+      });
+    }
   }
 
-  return { handle, runReminders, users, tickets, sessions };
+  return { handle, runReminders, users, tickets, sessions, notifier, settings };
 }

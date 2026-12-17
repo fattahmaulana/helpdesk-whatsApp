@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS ticket_events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_ticket ON ticket_events(ticket_id);
 
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   phone      TEXT PRIMARY KEY,
   step       TEXT NOT NULL,
